@@ -1,0 +1,8 @@
+streamlit
+pandas
+plotly
+duckdb
+google-cloud-storage
+google-cloud-bigquery
+pyarrow
+db-dtypes

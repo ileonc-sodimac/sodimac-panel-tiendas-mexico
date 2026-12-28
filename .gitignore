@@ -1,0 +1,33 @@
+# Entorno virtual de Python
+.venv/
+
+# Datos procesados
+data/
+
+# Credenciales y configuraciones privadas
+.env
+.env.*
+.streamlit/secrets.toml
+*credentials*.json
+*service-account*.json
+
+# Archivos temporales de Python
+__pycache__/
+*.pyc
+
+# Archivos temporales
+*.log
+
+# Caché local de archivos Parquet
+cache_parquet/
+
+# Respaldos locales
+app_respaldo.py
+
+# Archivos de exploración y pruebas
+explorar_tablas.py
+probar_duckdb.py
+probar_duckdb_storage.py
+validar_comercial.py
+verificar_identificadores.py
+verificar_storage.py

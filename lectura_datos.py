@@ -1,0 +1,187 @@
+from google.cloud import storage
+from pathlib import Path
+import pandas as pd
+import io
+import time
+
+# ==========================================
+# CONFIGURACIÓN
+# ==========================================
+
+PROYECTO = "sod-mx-bi-sandbox"
+BUCKET = "sod-mx-panel-tiendas-data"
+
+
+# ==========================================
+# LEER ARCHIVOS PARQUET DESDE STORAGE
+# ==========================================
+
+def leer_parquet(ruta_gcs):
+
+    client = storage.Client(project=PROYECTO)
+
+    bucket = client.bucket(BUCKET)
+
+    blob = bucket.blob(ruta_gcs)
+
+    contenido = blob.download_as_bytes()
+
+    df = pd.read_parquet(io.BytesIO(contenido))
+
+    return df
+
+
+# ==========================================
+# INDICADORES COMERCIALES
+# ==========================================
+
+def cargar_indicadores_comerciales():
+
+    return leer_parquet(
+        "comercial/comercial_indicadores.parquet"
+    )
+
+
+# ==========================================
+# IDENTIFICADORES POR PERIODO
+# ==========================================
+
+def cargar_identificadores_periodo(periodo):
+
+    return leer_parquet(
+        f"comercial/identificadores/"
+        f"tran_period={periodo}/identificadores.parquet"
+    )
+    
+# ==========================================
+# CARGAR IDENTIFICADORES DE VARIOS PERIODOS
+# ==========================================
+
+def cargar_identificadores_periodos(periodos):
+
+    archivos = []
+
+    for periodo in periodos:
+
+        df = cargar_identificadores_periodo(periodo)
+
+        archivos.append(df)
+
+    if not archivos:
+        return pd.DataFrame()
+
+    return pd.concat(
+        archivos,
+        ignore_index=True
+    )
+    
+# ==========================================
+# MEDIOS DE PAGO
+# ==========================================
+
+def cargar_medios_pago():
+
+    return leer_parquet(
+        "comercial/comercial_medios_pago.parquet"
+    )
+    
+
+# ==========================================
+# CACHÉ LOCAL PARA DUCKDB
+# ==========================================
+
+CARPETA_CACHE = Path(__file__).resolve().parent / "cache_parquet"
+INTERVALO_VERIFICACION = 3600
+CARPETA_CACHE.mkdir(exist_ok=True)
+
+
+def obtener_parquet_local(periodo):
+    
+    ruta_gcs = (
+        f"comercial/identificadores/"
+        f"tran_period={periodo}/identificadores.parquet"
+    )
+
+    ruta_local = (
+        CARPETA_CACHE /
+        f"identificadores_{periodo}.parquet"
+    )
+
+    ruta_version = (
+        CARPETA_CACHE /
+        f"identificadores_{periodo}.version"
+    )
+
+    ruta_verificacion = (
+        CARPETA_CACHE /
+        f"identificadores_{periodo}.verificado"
+    )
+
+    ahora = time.time()
+
+    # ======================================
+    # UTILIZAR CACHÉ SI SIGUE VIGENTE
+    # ======================================
+
+    if ruta_local.exists() and ruta_verificacion.exists():
+
+        ultima_verificacion = float(
+            ruta_verificacion.read_text()
+        )
+
+        if ahora - ultima_verificacion < INTERVALO_VERIFICACION:
+            return str(ruta_local)
+
+    # ======================================
+    # VERIFICAR VERSIÓN EN STORAGE
+    # ======================================
+
+    client = storage.Client(project=PROYECTO)
+    bucket = client.bucket(BUCKET)
+    blob = bucket.blob(ruta_gcs)
+
+    blob.reload()
+
+    generacion_gcs = str(blob.generation)
+
+    version_local = (
+        ruta_version.read_text().strip()
+        if ruta_version.exists()
+        else None
+    )
+
+    # ======================================
+    # DESCARGAR SI CAMBIÓ
+    # ======================================
+
+    if (
+        not ruta_local.exists()
+        or version_local != generacion_gcs
+    ):
+
+        print(f"Descargando periodo {periodo}...")
+
+        blob.download_to_filename(str(ruta_local))
+
+        ruta_version.write_text(generacion_gcs)
+
+    # Registrar última verificación
+    ruta_verificacion.write_text(str(ahora))
+
+    return str(ruta_local)
+
+# ==========================================
+# OBTENER PARQUET DE VARIOS PERIODOS
+# ==========================================
+
+def obtener_parquets_periodos(periodos):
+
+    rutas = []
+
+    for periodo in periodos:
+
+        ruta = obtener_parquet_local(int(periodo))
+
+        rutas.append(ruta)
+
+    return rutas
