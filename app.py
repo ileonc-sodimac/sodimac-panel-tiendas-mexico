@@ -5,6 +5,7 @@ import duckdb
 from lectura_datos import (
     cargar_indicadores_comerciales,
     cargar_medios_pago,
+    cargar_promociones_marcas,
     obtener_parquets_periodos
 )
 
@@ -198,6 +199,15 @@ def calcular_variacion_aa(actual, anterior):
 def obtener_medios_pago():
     return cargar_medios_pago()
 
+# ==========================================
+# CARGA DE PROMOCIONES, DESCUENTOS Y MARCAS
+# ==========================================
+
+
+@st.cache_data(ttl=3600)
+def obtener_promociones_marcas():
+    return cargar_promociones_marcas()
+
 st.title("📊 Panel de Tiendas | Sodimac México")
 
 st.write("Dashboard interactivo de indicadores comerciales, financieros y operacionales.")
@@ -232,14 +242,15 @@ FILTROS = {
     "Familia": "fam_name",
     "Subfamilia": "subfam_name",
     "Canal": "tran_channel",
-    "Segmento": "consolidated_profile2"
+    "Segmento": "consolidated_profile2",
+    "Tipo de marca": "prod_brand_type"
 }
 
 selecciones = {}
 
 with tab1:
     columnas_fila1 = st.columns(4)
-    columnas_fila2 = st.columns([0.5, 1, 1, 1, 0.5])
+    columnas_fila2 = st.columns(4)
 
 for indice, (nombre, campo) in enumerate(FILTROS.items()):
 
@@ -260,7 +271,7 @@ for indice, (nombre, campo) in enumerate(FILTROS.items()):
     if indice < 4:
         columna_actual = columnas_fila1[indice]
     else:
-        columna_actual = columnas_fila2[indice - 3]
+        columna_actual = columnas_fila2[indice - 4]
 
     with columna_actual:
 
@@ -275,7 +286,16 @@ for indice, (nombre, campo) in enumerate(FILTROS.items()):
             options=opciones,
             default=[],
             key=f"filtro_{campo}",
-            label_visibility="collapsed"
+            label_visibility="collapsed",
+            format_func=(
+                lambda valor: (
+                    "Marca propia" if valor == True
+                    else "Otras marcas" if valor == False
+                    else "Sin clasificar"
+                )
+                if campo == "prod_brand_type"
+                else str(valor)
+            )
         )
 
     selecciones[campo] = seleccion
@@ -418,6 +438,21 @@ for campo, valores in selecciones.items():
     if valores:
         df_medios_pago = df_medios_pago[
             df_medios_pago[campo].isin(valores)
+        ]
+
+# ==========================================
+# PROMOCIONES, DESCUENTOS Y MARCAS FILTRADOS
+# ==========================================
+
+
+df_promociones_marcas = obtener_promociones_marcas()
+
+
+for campo, valores in selecciones.items():
+
+    if valores:
+        df_promociones_marcas = df_promociones_marcas[
+            df_promociones_marcas[campo].isin(valores)
         ]
 
 with tab1:
@@ -1048,6 +1083,300 @@ with tab1:
             fig_meses,
             use_container_width=True
         )
+
+    @st.fragment
+    def mostrar_analisis_promociones_descuentos():
+
+        # ======================================
+        # ANÁLISIS DE PROMOCIONES Y DESCUENTOS
+        # ======================================
+
+        st.markdown(
+            "<h3 style='text-align:center;'>Análisis de promociones y descuentos</h3>",
+            unsafe_allow_html=True
+        )
+
+        col_tipo, col_estado, col_busqueda, col_top = st.columns([2, 2, 3, 1])
+
+        with col_tipo:
+            tipo_analisis = st.selectbox(
+                "Tipo de análisis",
+                ["Promociones", "Motivos de descuento"],
+                key="tipo_analisis_promociones"
+            )
+
+        with col_estado:
+
+            opciones_estado = (
+                ["Todas", "Con promoción", "Sin promoción"]
+                if tipo_analisis == "Promociones"
+                else ["Todas", "Con descuento", "Sin descuento"]
+            )
+
+            estado_analisis = st.selectbox(
+                "Clasificación",
+                opciones_estado,
+                key="estado_promociones_descuentos"
+            )
+
+        with col_top:
+            cantidad_resultados = st.selectbox(
+                "Mostrar",
+                [10, 25, 50, 100],
+                key="top_promociones"
+            )
+
+        # Seleccionar la dimensión del análisis
+        if tipo_analisis == "Promociones":
+            campo_analisis = "nombre_promocion"
+        else:
+            campo_analisis = "descripcion_motivo_descuento"
+
+        # ======================================
+        # BUSCADOR CON SUGERENCIAS INTEGRADAS
+        # ======================================
+
+        opciones_busqueda = sorted(
+            df_promociones_marcas[campo_analisis]
+            .dropna()
+            .astype(str)
+            .unique()
+            .tolist()
+        )
+
+        with col_busqueda:
+            sugerencia_seleccionada = st.selectbox(
+                "Buscar promoción o motivo",
+                options=opciones_busqueda,
+                index=None,
+                placeholder="Escribe para buscar y seleccionar...",
+                key=f"busqueda_{campo_analisis}"
+            )
+
+        # Agrupar ventas netas por categoría
+        tabla_analisis = (
+            df_promociones_marcas
+            .groupby(campo_analisis, as_index=False)["ventas_netas"]
+            .sum()
+        )
+
+        # Total de ventas antes de aplicar búsqueda y Top N
+        total_ventas_analisis = tabla_analisis["ventas_netas"].sum()
+
+        # Calcular participación sobre el total filtrado
+        tabla_analisis["participacion"] = (
+            tabla_analisis["ventas_netas"] / total_ventas_analisis * 100
+            if total_ventas_analisis != 0
+            else 0
+        )
+
+        # ======================================
+        # FILTRAR PROMOCIONES O DESCUENTOS
+        # ======================================
+
+        categoria_sin = (
+            "Sin promoción"
+            if tipo_analisis == "Promociones"
+            else "Sin descuento"
+        )
+
+        if estado_analisis.startswith("Con "):
+
+            tabla_analisis = tabla_analisis[
+                tabla_analisis[campo_analisis] != categoria_sin
+            ]
+
+        elif estado_analisis.startswith("Sin "):
+
+            tabla_analisis = tabla_analisis[
+                tabla_analisis[campo_analisis] == categoria_sin
+            ]
+
+        # Aplicar únicamente la opción seleccionada
+        if sugerencia_seleccionada is not None:
+            tabla_analisis = tabla_analisis[
+                tabla_analisis[campo_analisis]
+                == sugerencia_seleccionada
+            ]
+
+        # Ordenar por ventas netas
+        tabla_analisis = tabla_analisis.sort_values(
+            "ventas_netas",
+            ascending=False
+        )
+
+        # Limitar resultados
+        tabla_analisis = tabla_analisis.head(
+            cantidad_resultados
+        ).copy()
+
+        # Agregar posición
+        tabla_analisis.insert(
+            0,
+            "posicion",
+            range(1, len(tabla_analisis) + 1)
+        )
+
+        # Mostrar tabla
+        st.dataframe(
+            tabla_analisis,
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "posicion": st.column_config.NumberColumn(
+                    "Posición",
+                    format="%d"
+                ),
+                campo_analisis: st.column_config.TextColumn(
+                    "Promoción" if tipo_analisis == "Promociones"
+                    else "Motivo de descuento"
+                ),
+                "ventas_netas": st.column_config.NumberColumn(
+                    "Ventas netas",
+                    format="$%.0f"
+                ),
+                "participacion": st.column_config.NumberColumn(
+                    "Participación (%)",
+                    format="%.2f%%"
+                )
+            }
+        )
+
+    mostrar_analisis_promociones_descuentos()
+
+    # ======================================
+    # PARTICIPACIÓN DE MARCAS PROPIAS
+    # ======================================
+
+    col_marcas_propias, col_ranking_marcas = st.columns(2)
+
+    with col_marcas_propias:
+
+        st.markdown(
+            "<h3 style='text-align:center;'>Participación de marcas propias</h3>",
+            unsafe_allow_html=True
+        )
+
+        ventas_tipo_marca = (
+            df_promociones_marcas
+            .groupby("prod_brand_type", dropna=False, as_index=False)
+            ["ventas_netas"]
+            .sum()
+        )
+
+        ventas_tipo_marca["tipo_marca"] = (
+            ventas_tipo_marca["prod_brand_type"]
+            .map({
+                True: "Marca propia",
+                False: "Otras marcas"
+            })
+            .fillna("Sin clasificar")
+        )
+
+        fig_marcas_propias = px.pie(
+            ventas_tipo_marca,
+            names="tipo_marca",
+            values="ventas_netas",
+            hole=0.35
+        )
+
+        fig_marcas_propias.update_traces(
+            textinfo="label+percent",
+            hovertemplate=(
+                "<b>%{label}</b><br>"
+                "Ventas netas: $%{value:,.0f}<br>"
+                "Participación: %{percent}<extra></extra>"
+            )
+        )
+
+        fig_marcas_propias.update_layout(
+            height=450,
+            margin=dict(l=20, r=20, t=20, b=20)
+        )
+
+        st.plotly_chart(
+            fig_marcas_propias,
+            use_container_width=True
+        )
+
+    @st.fragment
+    def mostrar_ranking_marcas():
+
+        # ======================================
+        # RANKING DE VENTAS NETAS POR MARCA
+        # ======================================
+
+        with col_ranking_marcas:
+
+            st.markdown(
+                "<h3 style='text-align:center;'>Ranking de ventas netas por marca</h3>",
+                unsafe_allow_html=True
+            )
+
+            filtro_ranking_marcas = st.selectbox(
+                "Tipo de marca",
+                ["Todas las marcas", "Marca propia", "Otras marcas"],
+                key="filtro_ranking_marcas"
+            )
+
+            df_ranking_marcas = df_promociones_marcas.copy()
+
+            if filtro_ranking_marcas == "Marca propia":
+                df_ranking_marcas = df_ranking_marcas[
+                    df_ranking_marcas["prod_brand_type"] == True
+                ]
+
+            elif filtro_ranking_marcas == "Otras marcas":
+                df_ranking_marcas = df_ranking_marcas[
+                    df_ranking_marcas["prod_brand_type"] == False
+                ]
+
+            ranking_marcas = (
+                df_ranking_marcas
+                .groupby("prod_brand_desc", as_index=False)["ventas_netas"]
+                .sum()
+                .sort_values("ventas_netas", ascending=False)
+            )
+
+            total_ventas_marcas = ranking_marcas["ventas_netas"].sum()
+
+            ranking_marcas["participacion"] = (
+                ranking_marcas["ventas_netas"] / total_ventas_marcas * 100
+                if total_ventas_marcas != 0
+                else 0
+            )
+
+            ranking_marcas.insert(
+                0,
+                "posicion",
+                range(1, len(ranking_marcas) + 1)
+            )
+
+            st.dataframe(
+                ranking_marcas,
+                use_container_width=True,
+                hide_index=True,
+                height=380,
+                column_config={
+                    "posicion": st.column_config.NumberColumn(
+                        "Posición",
+                        format="%d"
+                    ),
+                    "prod_brand_desc": st.column_config.TextColumn(
+                        "Marca"
+                    ),
+                    "ventas_netas": st.column_config.NumberColumn(
+                        "Ventas netas",
+                        format="$%.0f"
+                    ),
+                    "participacion": st.column_config.NumberColumn(
+                        "Participación (%)",
+                        format="%.2f%%"
+                    )
+                }
+            )
+
+    mostrar_ranking_marcas()
 
     # ======================================
     # RANKING DINÁMICO DE TIENDAS

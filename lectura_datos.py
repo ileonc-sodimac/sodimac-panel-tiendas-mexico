@@ -1,5 +1,6 @@
 from google.cloud import storage
 from pathlib import Path
+import streamlit as st
 import pandas as pd
 import io
 import time
@@ -85,6 +86,17 @@ def cargar_medios_pago():
         "comercial/comercial_medios_pago.parquet"
     )
     
+# ==========================================
+# PROMOCIONES, DESCUENTOS Y MARCAS
+# ==========================================
+
+
+@st.cache_data(ttl=3600)
+def cargar_promociones_marcas():
+
+    return leer_parquet(
+        "comercial/comercial_promociones_marcas.parquet"
+    )
 
 # ==========================================
 # CACHÉ LOCAL PARA DUCKDB

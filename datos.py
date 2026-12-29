@@ -68,6 +68,8 @@ def generar_hoja_comercial():
         tran_channel,
         tran_sub_channel2_desc,
         consolidated_profile2,
+        prod_brand_type,
+        prod_brand_desc,
 
         SUM(COALESCE(tran_line_net_amt, 0)) AS ventas_netas,
 
@@ -90,7 +92,9 @@ def generar_hoja_comercial():
         subfam_name,
         tran_channel,
         tran_sub_channel2_desc,
-        consolidated_profile2
+        consolidated_profile2,
+        prod_brand_type,
+        prod_brand_desc        
     """
 
     print("Ejecutando consulta en BigQuery...")
@@ -134,6 +138,7 @@ def generar_identificadores_periodo(periodo):
         subfam_name,
         tran_channel,
         consolidated_profile2,
+        prod_brand_type,
 
         NULLIF(TRIM(tran_id), '') AS tran_id,
         NULLIF(TRIM(cust_rut_id), '') AS cust_rut_id
@@ -210,6 +215,7 @@ def generar_medios_pago():
             subfam_name,
             tran_channel,
             consolidated_profile2,
+            prod_brand_type,
 
             tarjeta.banco,
             tarjeta.producto,
@@ -230,6 +236,7 @@ def generar_medios_pago():
         subfam_name,
         tran_channel,
         consolidated_profile2,
+        prod_brand_type,
 
         COALESCE(NULLIF(TRIM(banco), ''), 'Sin dato registrado')
             AS banco,
@@ -256,6 +263,7 @@ def generar_medios_pago():
         subfam_name,
         tran_channel,
         consolidated_profile2,
+        prod_brand_type,
         banco,
         producto,
         meses
@@ -279,19 +287,143 @@ def generar_medios_pago():
     print("Medios de pago generados correctamente.")
 
 # ==========================================
-# EJECUCIÓN MANUAL
+# PROMOCIONES, DESCUENTOS Y MARCAS
 # ==========================================
 
+
+def generar_promociones_marcas():
+    """
+    Origen:
+        sod-mx-bi-sandbox.panel_tiendas.transaccional
+
+    Destino GCS:
+        comercial/comercial_promociones_marcas.parquet
+
+    Uso:
+        - Ventas por promoción
+        - Ventas por motivo de descuento
+        - Participación de marcas propias
+        - Ranking de ventas netas por marca
+
+    Incluye las dimensiones de los filtros comerciales.
+    """
+
+    print("Generando datos de promociones, descuentos y marcas...")
+
+    client = conectar_bigquery()
+
+    query = f"""
+    SELECT
+        tran_period,
+        tienda_name,
+        depart_name,
+        fam_name,
+        subfam_name,
+        tran_channel,
+        consolidated_profile2,
+        prod_brand_type,
+
+        COALESCE(
+            NULLIF(TRIM(nombre_promocion), ''),
+            'Sin promoción'
+        ) AS nombre_promocion,
+
+        COALESCE(
+            NULLIF(TRIM(descripcion_motivo_descuento), ''),
+            'Sin descuento'
+        ) AS descripcion_motivo_descuento,
+
+        COALESCE(
+            NULLIF(TRIM(prod_brand_desc), ''),
+            'Sin marca registrada'
+        ) AS prod_brand_desc,
+
+        SUM(COALESCE(tran_line_net_amt, 0)) AS ventas_netas
+
+    FROM `{TABLA_TRANSACCIONAL}`
+
+    GROUP BY
+        tran_period,
+        tienda_name,
+        depart_name,
+        fam_name,
+        subfam_name,
+        tran_channel,
+        consolidated_profile2,
+        prod_brand_type,
+        nombre_promocion,
+        descripcion_motivo_descuento,
+        prod_brand_desc
+    """
+
+    df = client.query(query).to_dataframe(
+        create_bqstorage_client=False
+    )
+
+    ruta = CARPETA_DATOS / "comercial_promociones_marcas.parquet"
+
+    df.to_parquet(ruta, index=False)
+
+    print(f"Registros generados: {len(df):,}")
+    print(f"Archivo local: {ruta}")
+
+    subir_a_storage(
+        ruta_local=ruta,
+        ruta_gcs="comercial/comercial_promociones_marcas.parquet"
+    )
+
+    print("Promociones, descuentos y marcas generados correctamente.")
+
+# ==========================================
+# EJECUCIÓN MANUAL POR FUENTE
+# ==========================================
+
+
 def main():
-    
-    generar_hoja_comercial()
 
-    for anio in [2025, 2026]:
-        for mes in range(1, 13):
+    print("\n=== ACTUALIZACIÓN DE DATOS ===")
+    print("1. Indicadores comerciales")
+    print("2. Identificadores de un periodo")
+    print("3. Identificadores de todos los periodos")
+    print("4. Medios de pago")
+    print("5. Promociones, descuentos y marcas")
+    print("6. Actualizar todas las fuentes comerciales")
+    print("0. Salir")
 
-            periodo = anio * 100 + mes
+    opcion = input("\nSelecciona una opción: ").strip()
 
-            generar_identificadores_periodo(periodo)
+    if opcion == "1":
+        generar_hoja_comercial()
+
+    elif opcion == "2":
+        periodo = int(input("Periodo YYYYMM: "))
+        generar_identificadores_periodo(periodo)
+
+    elif opcion == "3":
+        for anio in [2025, 2026]:
+            for mes in range(1, 13):
+                generar_identificadores_periodo(anio * 100 + mes)
+
+    elif opcion == "4":
+        generar_medios_pago()
+
+    elif opcion == "5":
+        generar_promociones_marcas()
+
+    elif opcion == "6":
+        generar_hoja_comercial()
+        generar_medios_pago()
+        generar_promociones_marcas()
+
+        for anio in [2025, 2026]:
+            for mes in range(1, 13):
+                generar_identificadores_periodo(anio * 100 + mes)
+
+    elif opcion == "0":
+        print("Saliendo sin actualizar datos.")
+
+    else:
+        print("Opción no válida.")
 
 
 if __name__ == "__main__":
