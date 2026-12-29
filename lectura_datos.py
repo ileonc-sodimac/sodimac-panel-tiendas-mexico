@@ -1,4 +1,5 @@
 from google.cloud import storage
+from google.oauth2 import service_account
 from pathlib import Path
 import streamlit as st
 import pandas as pd
@@ -12,6 +13,32 @@ import time
 PROYECTO = "sod-mx-bi-sandbox"
 BUCKET = "sod-mx-panel-tiendas-data"
 
+# ==========================================
+# AUTENTICACIÓN DE GOOGLE CLOUD STORAGE
+# ==========================================
+
+
+def obtener_cliente_storage():
+
+    try:
+        informacion_cuenta = dict(
+            st.secrets["gcp_service_account"]
+        )
+
+    except (FileNotFoundError, KeyError):
+
+        # Autenticación local mediante Google Cloud SDK
+        return storage.Client(project=PROYECTO)
+
+    # Autenticación mediante Streamlit Secrets
+    credenciales = service_account.Credentials.from_service_account_info(
+        informacion_cuenta
+    )
+
+    return storage.Client(
+        project=PROYECTO,
+        credentials=credenciales
+    )
 
 # ==========================================
 # LEER ARCHIVOS PARQUET DESDE STORAGE
@@ -19,7 +46,7 @@ BUCKET = "sod-mx-panel-tiendas-data"
 
 def leer_parquet(ruta_gcs):
 
-    client = storage.Client(project=PROYECTO)
+    client = obtener_cliente_storage()
 
     bucket = client.bucket(BUCKET)
 
@@ -148,7 +175,7 @@ def obtener_parquet_local(periodo):
     # VERIFICAR VERSIÓN EN STORAGE
     # ======================================
 
-    client = storage.Client(project=PROYECTO)
+    client = obtener_cliente_storage()
     bucket = client.bucket(BUCKET)
     blob = bucket.blob(ruta_gcs)
 
