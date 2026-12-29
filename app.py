@@ -1,6 +1,7 @@
 import streamlit as st
 import pandas as pd
 import plotly.express as px
+import plotly.io as pio
 import duckdb
 from lectura_datos import (
     cargar_medios_pago,
@@ -12,6 +13,40 @@ st.set_page_config(
     page_title="Panel de Tiendas | Sodimac México",
     page_icon="📊",
     layout="wide"
+)
+
+# ==========================================
+# TIPOGRAFÍA POPPINS PARA GRÁFICAS PLOTLY
+# ==========================================
+
+pio.templates["poppins"] = pio.templates["plotly"]
+
+pio.templates["poppins"].layout.font.family = "Poppins, sans-serif"
+
+pio.templates.default = "poppins"
+
+# ==========================================
+# TIPOGRAFÍA GLOBAL POPPINS Y COLOR CORPORATIVO
+# ==========================================
+
+st.markdown(
+    """
+    <style>
+    @import url('https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap');
+
+    html, body, [class*="css"], [data-testid="stApp"] {
+        font-family: 'Poppins', sans-serif;
+        color: #355371;
+    }
+
+    h1, h2, h3, h4, h5, h6,
+    p, label, button, input, textarea {
+        font-family: 'Poppins', sans-serif !important;
+        color: #355371 !important;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True
 )
 
 # ==========================================
@@ -258,11 +293,19 @@ def obtener_medios_pago():
 # CARGA DE PROMOCIONES, DESCUENTOS Y MARCAS
 # ==========================================
 
-st.title("📊 Panel de Tiendas | Sodimac México")
+# ==========================================
+# ENCABEZADO GENERAL CON LOGOTIPO
+# ==========================================
+
+col_titulo, col_logo = st.columns([5, 1], vertical_alignment="center")
+
+with col_titulo:
+    st.title("📊 Panel de Tiendas | Sodimac México")
+
+with col_logo:
+    st.image("assets/logo_dashboard.png", width=180)
 
 st.write("Dashboard interactivo de indicadores comerciales, financieros y operacionales.")
-
-st.info("Última actualización de datos: Pendiente")
 
 # ==========================================
 # FILTROS COMERCIALES
@@ -1025,7 +1068,7 @@ with tab1:
     )
 
     fig_ventas.update_traces(
-        marker_color="#4B9277",
+        marker_color="#0072CE",
         texttemplate="$%{text:,.0f}",
         textposition="outside"
     )
@@ -1128,27 +1171,27 @@ with tab1:
                 ),
                 "ventas_netas": st.column_config.NumberColumn(
                     "Ventas netas",
-                    format="$%.0f"
+                    format="$%,.0f"
                 ),
                 "contribucion_comercial": st.column_config.NumberColumn(
                     "Contribución",
-                    format="$%.0f"
+                    format="$%,.0f"
                 ),
                 "transacciones": st.column_config.NumberColumn(
                     "Transacciones",
-                    format="%d"
+                    format="%,d"
                 ),
                 "clientes": st.column_config.NumberColumn(
                     "Clientes",
-                    format="%d"
+                    format="%,d"
                 ),
                 "ticket_promedio": st.column_config.NumberColumn(
                     "Ticket promedio",
-                    format="$%.0f"
+                    format="$%,.0f"
                 ),
                 "unidades_vendidas": st.column_config.NumberColumn(
                     "Unidades",
-                    format="%.0f"
+                    format="%,.0f"
                 )
             }
         )
@@ -1193,7 +1236,7 @@ with tab1:
     )
 
     fig_subcanal.update_traces(
-        marker_color="#4B9277",
+        marker_color="#0072CE",
         texttemplate="$%{text:,.0f}",
         textposition="outside"
     )
@@ -1252,7 +1295,7 @@ with tab1:
     )
 
     fig_banco.update_traces(
-        marker_color="#4B9277",
+        marker_color="#0072CE",
         texttemplate="$%{text:,.0f}",
         textposition="outside"
     )
@@ -1334,7 +1377,7 @@ with tab1:
     )
 
     fig_producto.update_traces(
-        marker_color="#4B9277",
+        marker_color="#0072CE",
         texttemplate="$%{text:,.0f}",
         textposition="outside"
     )
@@ -1425,7 +1468,7 @@ with tab1:
     )
 
     fig_meses.update_traces(
-        marker_color="#4B9277",
+        marker_color="#0072CE",
         texttemplate="$%{text:,.0f}",
         textposition="outside"
     )
@@ -1601,7 +1644,7 @@ with tab1:
             column_config={
                 "posicion": st.column_config.NumberColumn(
                     "Posición",
-                    format="%d"
+                    format="%,d"
                 ),
                 campo_analisis: st.column_config.TextColumn(
                     "Promoción" if tipo_analisis == "Promociones"
@@ -1609,7 +1652,7 @@ with tab1:
                 ),
                 "ventas_netas": st.column_config.NumberColumn(
                     "Ventas netas",
-                    format="$%.0f"
+                    format="$%,.0f"
                 ),
                 "participacion": st.column_config.NumberColumn(
                     "Participación (%)",
@@ -1648,7 +1691,13 @@ with tab1:
             ventas_tipo_marca,
             names="tipo_marca",
             values="ventas_netas",
-            hole=0.35
+            hole=0.35,
+            color="tipo_marca",
+            color_discrete_map={
+                "Marca propia": "#0072CE",
+                "Otras marcas": "#ED2340",
+                "Sin clasificar": "#A0A0A0"
+            }
         )
 
         fig_marcas_propias.update_traces(
@@ -1738,7 +1787,7 @@ with tab1:
                     ),
                     "ventas_netas": st.column_config.NumberColumn(
                         "Ventas netas",
-                        format="$%.0f"
+                        format="$%,.0f"
                     ),
                     "participacion": st.column_config.NumberColumn(
                         "Participación (%)",
@@ -1849,7 +1898,7 @@ with tab1:
     )
 
     fig_ranking.update_traces(
-        marker_color="#4B9277",
+        marker_color="#0072CE",
         texttemplate="%{text:,.0f}",
         textposition="outside"
     )
