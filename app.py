@@ -3,10 +3,9 @@ import pandas as pd
 import plotly.express as px
 import duckdb
 from lectura_datos import (
-    cargar_indicadores_comerciales,
     cargar_medios_pago,
-    cargar_promociones_marcas,
-    obtener_parquets_periodos
+    obtener_parquets_periodos,
+    consultar_parquet_comercial
 )
 
 st.set_page_config(
@@ -16,15 +15,71 @@ st.set_page_config(
 )
 
 # ==========================================
-# CARGA DE DATOS COMERCIALES
+# CONSULTA DE INDICADORES COMERCIALES CON DUCKDB
+# ==========================================
+
+def consultar_indicadores_comerciales_duckdb(
+    consulta_sql,
+    parametros=None
+):
+
+    return consultar_parquet_comercial(
+        "comercial_indicadores.parquet",
+        consulta_sql,
+        parametros
+    )
+
+# ==========================================
+# OPCIONES DE FILTROS COMERCIALES CON DUCKDB
 # ==========================================
 
 @st.cache_data(ttl=3600)
-def obtener_datos_comerciales():
-    return cargar_indicadores_comerciales()
+def obtener_opciones_filtros_duckdb():
 
+    consulta = """
+        SELECT DISTINCT
+            tran_period,
+            tienda_name,
+            depart_name,
+            fam_name,
+            subfam_name,
+            tran_channel,
+            consolidated_profile2,
+            prod_brand_type
 
-df_comercial = obtener_datos_comerciales()
+        FROM {ruta_parquet}
+    """
+
+    return consultar_indicadores_comerciales_duckdb(
+        consulta
+    )
+
+# ==========================================
+# CONSULTA DE PRUEBA DE INDICADORES
+# ==========================================
+
+@st.cache_data(ttl=3600)
+def probar_indicadores_duckdb():
+
+    consulta = """
+        SELECT
+            SUM(ventas_netas) AS ventas_netas,
+            SUM(contribucion_comercial) AS contribucion_comercial,
+            SUM(unidades_vendidas) AS unidades_vendidas
+        FROM {ruta_parquet}
+        WHERE tran_period = ?
+    """
+
+    return consultar_indicadores_comerciales_duckdb(
+        consulta,
+        [202601]
+    )
+
+# ==========================================
+# CARGA DE OPCIONES COMERCIALES CON DUCKDB
+# ==========================================
+
+df_comercial = obtener_opciones_filtros_duckdb()
 
 # ==========================================
 # FILTROS DINÁMICOS PARA DUCKDB
@@ -203,11 +258,6 @@ def obtener_medios_pago():
 # CARGA DE PROMOCIONES, DESCUENTOS Y MARCAS
 # ==========================================
 
-
-@st.cache_data(ttl=3600)
-def obtener_promociones_marcas():
-    return cargar_promociones_marcas()
-
 st.title("📊 Panel de Tiendas | Sodimac México")
 
 st.write("Dashboard interactivo de indicadores comerciales, financieros y operacionales.")
@@ -326,36 +376,220 @@ periodos_aa = [
     if (periodo - 100) in periodos_disponibles
 ]
 
-df_filtrado = df_comercial.copy()
+# ==========================================
+# FILTROS COMERCIALES PARA DUCKDB
+# ==========================================
+
+condiciones_comerciales = []
+parametros_comerciales = []
 
 for campo, valores in selecciones.items():
 
     if valores:
-        df_filtrado = df_filtrado[
-            df_filtrado[campo].isin(valores)
-        ]
-        
+
+        marcadores = ", ".join(["?"] * len(valores))
+
+        condiciones_comerciales.append(
+            f"{campo} IN ({marcadores})"
+        )
+
+        parametros_comerciales.extend(valores)
+
+
+where_comerciales = (
+    "WHERE " + " AND ".join(condiciones_comerciales)
+    if condiciones_comerciales
+    else ""
+)
+
 # ==========================================
-# INDICADORES COMERCIALES AÑO ANTERIOR
+# INDICADORES COMERCIALES FILTRADOS CON DUCKDB
 # ==========================================
 
-df_comercial_aa = df_comercial[
-    df_comercial["tran_period"].isin(periodos_aa)
-].copy()
+consulta_indicadores_filtrados = f"""
+    SELECT
+        SUM(ventas_netas) AS ventas_netas,
+        SUM(contribucion_comercial) AS contribucion_comercial,
+        SUM(unidades_vendidas) AS unidades_vendidas
 
-# Aplicar los mismos filtros, excepto periodo
-for campo, valores in selecciones.items():
+    FROM {{ruta_parquet}}
 
-    if campo != "tran_period" and valores:
-        df_comercial_aa = df_comercial_aa[
-            df_comercial_aa[campo].isin(valores)
-        ]
+    {where_comerciales}
+"""
 
-ventas_netas_aa = df_comercial_aa["ventas_netas"].sum()
+indicadores_filtrados_duckdb = consultar_indicadores_comerciales_duckdb(
+    consulta_indicadores_filtrados,
+    parametros_comerciales
+)
 
-contribucion_aa = df_comercial_aa["contribucion_comercial"].sum()
+# ==========================================
+# EVOLUCIÓN MENSUAL DE VENTAS CON DUCKDB
+# ==========================================
 
-unidades_aa = df_comercial_aa["unidades_vendidas"].sum()
+consulta_ventas_mensuales = f"""
+    SELECT
+        tran_period,
+        SUM(ventas_netas) AS ventas_netas
+
+    FROM {{ruta_parquet}}
+
+    {where_comerciales}
+
+    GROUP BY tran_period
+
+    ORDER BY tran_period
+"""
+
+ventas_mensuales_duckdb = consultar_indicadores_comerciales_duckdb(
+    consulta_ventas_mensuales,
+    parametros_comerciales
+)
+
+# ==========================================
+# INDICADORES POR SEGMENTO CON DUCKDB
+# ==========================================
+
+consulta_segmentos_comerciales = f"""
+    SELECT
+        consolidated_profile2,
+        SUM(ventas_netas) AS ventas_netas,
+        SUM(contribucion_comercial) AS contribucion_comercial,
+        SUM(unidades_vendidas) AS unidades_vendidas
+
+    FROM {{ruta_parquet}}
+
+    {where_comerciales}
+
+    GROUP BY consolidated_profile2
+"""
+
+segmentos_comerciales_duckdb = consultar_indicadores_comerciales_duckdb(
+    consulta_segmentos_comerciales,
+    parametros_comerciales
+)
+
+# ==========================================
+# VENTAS NETAS POR SUBCANAL CON DUCKDB
+# ==========================================
+
+consulta_ventas_subcanal = f"""
+    SELECT
+        tran_sub_channel2_desc,
+        SUM(ventas_netas) AS ventas_netas
+
+    FROM {{ruta_parquet}}
+
+    {where_comerciales}
+
+    GROUP BY tran_sub_channel2_desc
+
+    ORDER BY ventas_netas DESC
+"""
+
+ventas_subcanal_duckdb = consultar_indicadores_comerciales_duckdb(
+    consulta_ventas_subcanal,
+    parametros_comerciales
+)
+
+# ==========================================
+# INDICADORES COMERCIALES POR TIENDA CON DUCKDB
+# ==========================================
+
+consulta_tiendas_comerciales = f"""
+    SELECT
+        tienda_name,
+        SUM(ventas_netas) AS ventas_netas,
+        SUM(contribucion_comercial) AS contribucion_comercial,
+        SUM(unidades_vendidas) AS unidades_vendidas
+
+    FROM {{ruta_parquet}}
+
+    {where_comerciales}
+
+    GROUP BY tienda_name
+"""
+
+tiendas_comerciales_duckdb = consultar_indicadores_comerciales_duckdb(
+    consulta_tiendas_comerciales,
+    parametros_comerciales
+)
+
+# ==========================================
+# INDICADORES AÑO ANTERIOR CON DUCKDB
+# ==========================================
+
+condiciones_aa = []
+parametros_aa = []
+
+if periodos_aa:
+
+    marcadores_periodos = ", ".join(
+        ["?"] * len(periodos_aa)
+    )
+
+    condiciones_aa.append(
+        f"tran_period IN ({marcadores_periodos})"
+    )
+
+    parametros_aa.extend(periodos_aa)
+
+    # Aplicar los mismos filtros comerciales,
+    # excepto el periodo actual
+    for campo, valores in selecciones.items():
+
+        if campo != "tran_period" and valores:
+
+            marcadores = ", ".join(
+                ["?"] * len(valores)
+            )
+
+            condiciones_aa.append(
+                f"{campo} IN ({marcadores})"
+            )
+
+            parametros_aa.extend(valores)
+
+    where_aa = "WHERE " + " AND ".join(condiciones_aa)
+
+    consulta_indicadores_aa = f"""
+        SELECT
+            SUM(ventas_netas) AS ventas_netas,
+            SUM(contribucion_comercial) AS contribucion_comercial,
+            SUM(unidades_vendidas) AS unidades_vendidas
+
+        FROM {{ruta_parquet}}
+
+        {where_aa}
+    """
+
+    indicadores_aa_duckdb = consultar_indicadores_comerciales_duckdb(
+        consulta_indicadores_aa,
+        parametros_aa
+    )
+
+else:
+
+    indicadores_aa_duckdb = pd.DataFrame([{
+        "ventas_netas": 0,
+        "contribucion_comercial": 0,
+        "unidades_vendidas": 0
+    }])
+
+# ==========================================
+# ASIGNAR INDICADORES AÑO ANTERIOR
+# ==========================================
+
+ventas_netas_aa = float(
+    indicadores_aa_duckdb["ventas_netas"].fillna(0).iloc[0]
+)
+
+contribucion_aa = float(
+    indicadores_aa_duckdb["contribucion_comercial"].fillna(0).iloc[0]
+)
+
+unidades_aa = float(
+    indicadores_aa_duckdb["unidades_vendidas"].fillna(0).iloc[0]
+)
 
 # ==========================================
 # IDENTIFICADORES FILTRADOS
@@ -428,32 +662,183 @@ ticket_promedio_aa = (
 )
 
 # ==========================================
-# MEDIOS DE PAGO FILTRADOS
+# MEDIOS DE PAGO FILTRADOS CON DUCKDB
 # ==========================================
 
-df_medios_pago = obtener_medios_pago()
+condiciones_pago = []
+parametros_pago = []
 
 for campo, valores in selecciones.items():
 
     if valores:
-        df_medios_pago = df_medios_pago[
-            df_medios_pago[campo].isin(valores)
-        ]
+
+        marcadores = ", ".join(["?"] * len(valores))
+
+        condiciones_pago.append(
+            f"{campo} IN ({marcadores})"
+        )
+
+        parametros_pago.extend(valores)
+
+
+where_pago = (
+    "WHERE " + " AND ".join(condiciones_pago)
+    if condiciones_pago
+    else ""
+)
+
+
+consulta_pago = f"""
+    SELECT
+        banco,
+        producto,
+        meses,
+        SUM(importe) AS importe
+
+    FROM {{ruta_parquet}}
+
+    {where_pago}
+
+    GROUP BY
+        banco,
+        producto,
+        meses
+"""
+
+
+df_medios_pago = consultar_parquet_comercial(
+    "comercial_medios_pago.parquet",
+    consulta_pago,
+    parametros_pago
+)
 
 # ==========================================
-# PROMOCIONES, DESCUENTOS Y MARCAS FILTRADOS
+# CONSULTA DE PROMOCIONES Y MARCAS CON DUCKDB
 # ==========================================
 
+def consultar_promociones_marcas_duckdb(
+    consulta_sql,
+    parametros=None
+):
 
-df_promociones_marcas = obtener_promociones_marcas()
+    return consultar_parquet_comercial(
+        "comercial_promociones_marcas.parquet",
+        consulta_sql,
+        parametros
+    )
 
+# ==========================================
+# FILTROS DE PROMOCIONES Y MARCAS
+# ==========================================
+
+condiciones_promociones = []
+parametros_promociones = []
 
 for campo, valores in selecciones.items():
 
     if valores:
-        df_promociones_marcas = df_promociones_marcas[
-            df_promociones_marcas[campo].isin(valores)
-        ]
+
+        marcadores = ", ".join(["?"] * len(valores))
+
+        condiciones_promociones.append(
+            f"{campo} IN ({marcadores})"
+        )
+
+        parametros_promociones.extend(valores)
+
+
+where_promociones = (
+    "WHERE " + " AND ".join(condiciones_promociones)
+    if condiciones_promociones
+    else ""
+)
+
+# ==========================================
+# VENTAS POR PROMOCIÓN CON DUCKDB
+# ==========================================
+
+consulta_ventas_promocion = f"""
+    SELECT
+        nombre_promocion,
+        SUM(ventas_netas) AS ventas_netas
+
+    FROM {{ruta_parquet}}
+
+    {where_promociones}
+
+    GROUP BY nombre_promocion
+"""
+
+ventas_promocion_duckdb = consultar_promociones_marcas_duckdb(
+    consulta_ventas_promocion,
+    parametros_promociones
+)
+
+# ==========================================
+# VENTAS POR MOTIVO DE DESCUENTO CON DUCKDB
+# ==========================================
+
+consulta_ventas_descuento = f"""
+    SELECT
+        descripcion_motivo_descuento,
+        SUM(ventas_netas) AS ventas_netas
+
+    FROM {{ruta_parquet}}
+
+    {where_promociones}
+
+    GROUP BY descripcion_motivo_descuento
+"""
+
+ventas_descuento_duckdb = consultar_promociones_marcas_duckdb(
+    consulta_ventas_descuento,
+    parametros_promociones
+)
+
+# ==========================================
+# PARTICIPACIÓN DE MARCAS PROPIAS CON DUCKDB
+# ==========================================
+
+consulta_tipo_marca = f"""
+    SELECT
+        prod_brand_type,
+        SUM(ventas_netas) AS ventas_netas
+
+    FROM {{ruta_parquet}}
+
+    {where_promociones}
+
+    GROUP BY prod_brand_type
+"""
+
+ventas_tipo_marca_duckdb = consultar_promociones_marcas_duckdb(
+    consulta_tipo_marca,
+    parametros_promociones
+)
+
+# ==========================================
+# RANKING DE MARCAS CON DUCKDB
+# ==========================================
+
+consulta_ranking_marcas = f"""
+    SELECT
+        prod_brand_desc,
+        prod_brand_type,
+        SUM(ventas_netas) AS ventas_netas
+
+    FROM {{ruta_parquet}}
+
+    {where_promociones}
+
+    GROUP BY
+        prod_brand_desc,
+        prod_brand_type
+"""
+
+ranking_marcas_duckdb = consultar_promociones_marcas_duckdb(
+    consulta_ranking_marcas,
+    parametros_promociones
+)
 
 with tab1:
 
@@ -461,11 +846,17 @@ with tab1:
     # CALCULAR INDICADORES FILTRADOS
     # ======================================
 
-    ventas_netas = df_filtrado["ventas_netas"].sum()
+    ventas_netas = float(
+        indicadores_filtrados_duckdb["ventas_netas"].fillna(0).iloc[0]
+    )
 
-    contribucion = df_filtrado["contribucion_comercial"].sum()
+    contribucion = float(
+        indicadores_filtrados_duckdb["contribucion_comercial"].fillna(0).iloc[0]
+    )
 
-    unidades = df_filtrado["unidades_vendidas"].sum()
+    unidades = float(
+        indicadores_filtrados_duckdb["unidades_vendidas"].fillna(0).iloc[0]
+    )
 
     # ======================================
     # CALCULAR TICKET PROMEDIO
@@ -615,12 +1006,7 @@ with tab1:
         unsafe_allow_html=True
     )
 
-    ventas_mensuales = (
-        df_filtrado
-        .groupby("tran_period", as_index=False)["ventas_netas"]
-        .sum()
-        .sort_values("tran_period")
-    )
+    ventas_mensuales = ventas_mensuales_duckdb.copy()
 
     ventas_mensuales["periodo"] = (
         ventas_mensuales["tran_period"]
@@ -669,16 +1055,7 @@ with tab1:
         )
                 
     # Agrupar las métricas comerciales por segmento
-    tabla_segmentos = (
-        df_filtrado
-        .groupby("consolidated_profile2", dropna=False)
-        .agg(
-            ventas_netas=("ventas_netas", "sum"),
-            contribucion_comercial=("contribucion_comercial", "sum"),
-            unidades_vendidas=("unidades_vendidas", "sum")
-        )
-        .reset_index()
-    )
+    tabla_segmentos = segmentos_comerciales_duckdb.copy()
 
     # Calcular transacciones y clientes distintos por segmento
 
@@ -797,13 +1174,7 @@ with tab1:
             unsafe_allow_html=True
         )
                 
-    ventas_subcanal = (
-        df_filtrado
-        .groupby("tran_sub_channel2_desc", dropna=False, as_index=False)
-        ["ventas_netas"]
-        .sum()
-        .sort_values("ventas_netas", ascending=False)
-    )
+    ventas_subcanal = ventas_subcanal_duckdb.copy()
 
     ventas_subcanal["tran_sub_channel2_desc"] = (
         ventas_subcanal["tran_sub_channel2_desc"]
@@ -1133,11 +1504,23 @@ with tab1:
             campo_analisis = "descripcion_motivo_descuento"
 
         # ======================================
+        # UTILIZAR RESULTADOS AGREGADOS DE DUCKDB
+        # ======================================
+
+        if tipo_analisis == "Promociones":
+
+            tabla_analisis = ventas_promocion_duckdb.copy()
+
+        else:
+
+            tabla_analisis = ventas_descuento_duckdb.copy()
+
+        # ======================================
         # BUSCADOR CON SUGERENCIAS INTEGRADAS
         # ======================================
 
         opciones_busqueda = sorted(
-            df_promociones_marcas[campo_analisis]
+            tabla_analisis[campo_analisis]
             .dropna()
             .astype(str)
             .unique()
@@ -1152,13 +1535,6 @@ with tab1:
                 placeholder="Escribe para buscar y seleccionar...",
                 key=f"busqueda_{campo_analisis}"
             )
-
-        # Agrupar ventas netas por categoría
-        tabla_analisis = (
-            df_promociones_marcas
-            .groupby(campo_analisis, as_index=False)["ventas_netas"]
-            .sum()
-        )
 
         # Total de ventas antes de aplicar búsqueda y Top N
         total_ventas_analisis = tabla_analisis["ventas_netas"].sum()
@@ -1257,12 +1633,7 @@ with tab1:
             unsafe_allow_html=True
         )
 
-        ventas_tipo_marca = (
-            df_promociones_marcas
-            .groupby("prod_brand_type", dropna=False, as_index=False)
-            ["ventas_netas"]
-            .sum()
-        )
+        ventas_tipo_marca = ventas_tipo_marca_duckdb.copy()
 
         ventas_tipo_marca["tipo_marca"] = (
             ventas_tipo_marca["prod_brand_type"]
@@ -1319,8 +1690,8 @@ with tab1:
                 key="filtro_ranking_marcas"
             )
 
-            df_ranking_marcas = df_promociones_marcas.copy()
-
+            df_ranking_marcas = ranking_marcas_duckdb.copy()
+            
             if filtro_ranking_marcas == "Marca propia":
                 df_ranking_marcas = df_ranking_marcas[
                     df_ranking_marcas["prod_brand_type"] == True
@@ -1414,15 +1785,7 @@ with tab1:
     # CALCULAR RANKING DE TIENDAS
     # ======================================
 
-    ranking_tiendas = (
-        df_filtrado
-        .groupby("tienda_name", as_index=False)
-        .agg(
-            ventas_netas=("ventas_netas", "sum"),
-            contribucion_comercial=("contribucion_comercial", "sum"),
-            unidades_vendidas=("unidades_vendidas", "sum")
-        )
-    )
+    ranking_tiendas = tiendas_comerciales_duckdb.copy()
 
     # Transacciones y clientes distintos por tienda
 

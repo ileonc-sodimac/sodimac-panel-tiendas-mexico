@@ -3,6 +3,7 @@ from google.oauth2 import service_account
 from pathlib import Path
 import streamlit as st
 import pandas as pd
+import duckdb
 import io
 import time
 
@@ -124,6 +125,63 @@ def cargar_promociones_marcas():
     return leer_parquet(
         "comercial/comercial_promociones_marcas.parquet"
     )
+
+# ==========================================
+# CACHÉ LOCAL DE ARCHIVOS COMERCIALES
+# ==========================================
+
+
+def obtener_parquet_comercial_local(nombre_archivo):
+
+    ruta_gcs = f"comercial/{nombre_archivo}"
+
+    ruta_local = CARPETA_CACHE / nombre_archivo
+
+    if ruta_local.exists():
+        return str(ruta_local)
+
+    client = obtener_cliente_storage()
+
+    bucket = client.bucket(BUCKET)
+
+    blob = bucket.blob(ruta_gcs)
+
+    blob.download_to_filename(str(ruta_local))
+
+    return str(ruta_local)
+
+# ==========================================
+# CONSULTAS COMERCIALES CON DUCKDB
+# ==========================================
+
+
+def consultar_parquet_comercial(nombre_archivo, consulta_sql, parametros=None):
+
+    ruta_local = obtener_parquet_comercial_local(nombre_archivo)
+
+    conexion = duckdb.connect()
+
+    try:
+
+        query = consulta_sql.replace(
+            "{ruta_parquet}",
+            "read_parquet(?)"
+        )
+
+        parametros_finales = [ruta_local]
+
+        if parametros:
+            parametros_finales.extend(parametros)
+
+        resultado = conexion.execute(
+            query,
+            parametros_finales
+        ).df()
+
+        return resultado
+
+    finally:
+        conexion.close()
 
 # ==========================================
 # CACHÉ LOCAL PARA DUCKDB
