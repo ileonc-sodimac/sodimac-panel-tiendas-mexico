@@ -3,6 +3,7 @@
 
 # Datos procesados
 data/
+*.parquet
 
 # Credenciales y configuraciones privadas
 .env
