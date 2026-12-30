@@ -50,6 +50,21 @@ st.markdown(
 )
 
 # ==========================================
+# CONSULTA DE IDENTIFICACIÓN Y NÚMERO DE COMPRA
+# ==========================================
+
+def consultar_identificacion_compras_duckdb(
+    consulta_sql,
+    parametros=None
+):
+
+    return consultar_parquet_comercial(
+        "comercial_identificacion_compras.parquet",
+        consulta_sql,
+        parametros
+    )
+
+# ==========================================
 # CONSULTA DE INDICADORES COMERCIALES CON DUCKDB
 # ==========================================
 
@@ -881,6 +896,55 @@ consulta_ranking_marcas = f"""
 ranking_marcas_duckdb = consultar_promociones_marcas_duckdb(
     consulta_ranking_marcas,
     parametros_promociones
+)
+
+# ==========================================
+# IDENTIFICACIÓN DE CLIENTES CON DUCKDB
+# ==========================================
+
+consulta_identificacion_clientes = f"""
+    SELECT
+        identificacion_clientes,
+        COUNT(*) AS combinaciones_distintas
+
+    FROM (
+        SELECT DISTINCT
+            tran_id,
+            cust_rut_id,
+            identificacion_clientes
+
+        FROM {{ruta_parquet}}
+
+        {where_comerciales}
+    )
+
+    GROUP BY identificacion_clientes
+"""
+
+identificacion_clientes_duckdb = consultar_identificacion_compras_duckdb(
+    consulta_identificacion_clientes,
+    parametros_comerciales
+)
+
+# ==========================================
+# VENTAS POR NÚMERO DE COMPRA CON DUCKDB
+# ==========================================
+
+consulta_numero_compra = f"""
+    SELECT
+        numero_compra_categoria,
+        SUM(ventas_netas) AS ventas_netas
+
+    FROM {{ruta_parquet}}
+
+    {where_comerciales}
+
+    GROUP BY numero_compra_categoria
+"""
+
+numero_compra_duckdb = consultar_identificacion_compras_duckdb(
+    consulta_numero_compra,
+    parametros_comerciales
 )
 
 with tab1:
@@ -1917,6 +1981,111 @@ with tab1:
         fig_ranking,
         use_container_width=True
     )
+
+    # ======================================
+    # DISTRIBUCIÓN DE CLIENTES Y COMPRAS
+    # ======================================
+
+    col_identificacion, col_numero_compra = st.columns(2)
+
+    # ======================================
+    # IDENTIFICACIÓN DE CLIENTES
+    # ======================================
+
+    with col_identificacion:
+        st.markdown(
+            "<h3 style='text-align:center;'>Identificación de clientes</h3>",
+            unsafe_allow_html=True
+        )
+
+    df_identificacion = identificacion_clientes_duckdb.copy()
+
+    fig_identificacion = px.pie(
+        df_identificacion,
+        names="identificacion_clientes",
+        values="combinaciones_distintas",
+        hole=0.35,
+        color="identificacion_clientes",
+        color_discrete_map={
+            "Identificado": "#0072CE",
+            "No identificado": "#ED2340"
+        }
+    )
+
+    fig_identificacion.update_traces(
+        textinfo="label+percent",
+        hovertemplate=(
+            "<b>%{label}</b><br>"
+            "Combinaciones distintas: %{value:,.0f}<br>"
+            "Participación: %{percent}<extra></extra>"
+        )
+    )
+
+    fig_identificacion.update_layout(
+        height=450,
+        margin=dict(l=20, r=20, t=20, b=20)
+    )
+
+    with col_identificacion:
+        st.plotly_chart(
+            fig_identificacion,
+            use_container_width=True
+        )
+
+    # ======================================
+    # VENTAS POR NÚMERO DE COMPRA
+    # ======================================
+
+    with col_numero_compra:
+        st.markdown(
+            "<h3 style='text-align:center;'>Ventas por número de compra</h3>",
+            unsafe_allow_html=True
+        )
+
+    df_numero_compra = numero_compra_duckdb.copy()
+
+    orden_categorias = [
+        "Primera compra",
+        "Segunda compra",
+        "Tercera compra",
+        "Cuarta compra",
+        "Quinta compra",
+        "Más de 5 compras",
+        "Desconocido"
+    ]
+
+    fig_numero_compra = px.bar(
+        df_numero_compra,
+        x="numero_compra_categoria",
+        y="ventas_netas",
+        text="ventas_netas",
+        category_orders={
+            "numero_compra_categoria": orden_categorias
+        },
+        labels={
+            "numero_compra_categoria": "Número de compra",
+            "ventas_netas": "Ventas netas (MXN)"
+        }
+    )
+
+    fig_numero_compra.update_traces(
+        marker_color="#0072CE",
+        texttemplate="$%{text:,.0f}",
+        textposition="outside"
+    )
+
+    fig_numero_compra.update_layout(
+        showlegend=False,
+        height=450,
+        xaxis_type="category",
+        margin=dict(l=60, r=20, t=30, b=80)
+    )
+
+    with col_numero_compra:
+        st.plotly_chart(
+            fig_numero_compra,
+            use_container_width=True
+        )
 
 with tab2:
     st.header("Finanzas")

@@ -375,6 +375,81 @@ def generar_promociones_marcas():
     print("Promociones, descuentos y marcas generados correctamente.")
 
 # ==========================================
+# IDENTIFICACIÓN DE CLIENTES Y NÚMERO DE COMPRA
+# ==========================================
+
+def generar_identificacion_y_compras():
+
+    print("Generando identificación de clientes y número de compra...")
+
+    client = conectar_bigquery()
+
+    query = f"""
+    SELECT
+        tran_period,
+        tienda_name,
+        depart_name,
+        fam_name,
+        subfam_name,
+        tran_channel,
+        consolidated_profile2,
+        prod_brand_type,
+
+        NULLIF(TRIM(tran_id), '') AS tran_id,
+
+        NULLIF(TRIM(cust_rut_id), '') AS cust_rut_id,
+
+        CASE
+            WHEN cust_rut_id IS NULL
+                OR TRIM(cust_rut_id) IN ('', '99')
+            THEN 'No identificado'
+            ELSE 'Identificado'
+        END AS identificacion_clientes,
+
+        COALESCE(
+            NULLIF(TRIM(numero_compra_categoria), ''),
+            'Desconocido'
+        ) AS numero_compra_categoria,
+
+        SUM(COALESCE(tran_line_net_amt, 0)) AS ventas_netas
+
+    FROM `{TABLA_TRANSACCIONAL}`
+
+    WHERE NULLIF(TRIM(tran_id), '') IS NOT NULL
+
+    GROUP BY
+        tran_period,
+        tienda_name,
+        depart_name,
+        fam_name,
+        subfam_name,
+        tran_channel,
+        consolidated_profile2,
+        prod_brand_type,
+        tran_id,
+        cust_rut_id,
+        identificacion_clientes,
+        numero_compra_categoria
+    """
+
+    df = client.query(query).to_dataframe(
+        create_bqstorage_client=False
+    )
+
+    ruta = CARPETA_DATOS / "comercial_identificacion_compras.parquet"
+
+    df.to_parquet(ruta, index=False)
+
+    print(f"Registros generados: {len(df):,}")
+
+    subir_a_storage(
+        ruta_local=ruta,
+        ruta_gcs="comercial/comercial_identificacion_compras.parquet"
+    )
+
+    print("Archivo generado correctamente.")
+
+# ==========================================
 # EJECUCIÓN MANUAL POR FUENTE
 # ==========================================
 
@@ -388,6 +463,7 @@ def main():
     print("4. Medios de pago")
     print("5. Promociones, descuentos y marcas")
     print("6. Actualizar todas las fuentes comerciales")
+    print("7. Identificación de clientes y número de compra")
     print("0. Salir")
 
     opcion = input("\nSelecciona una opción: ").strip()
@@ -418,6 +494,9 @@ def main():
         for anio in [2025, 2026]:
             for mes in range(1, 13):
                 generar_identificadores_periodo(anio * 100 + mes)
+
+    elif opcion == "7":
+        generar_identificacion_y_compras()
 
     elif opcion == "0":
         print("Saliendo sin actualizar datos.")
