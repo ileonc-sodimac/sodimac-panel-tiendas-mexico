@@ -717,3 +717,55 @@ def consultar_nps_indicadores(
     finally:
 
         conexion.close()
+# ==========================================
+# FINANZAS - PARQUET MENSUALES Y CACHÉ LOCAL
+# ==========================================
+def obtener_periodos_finanzas_disponibles():
+    cliente = obtener_cliente_storage()
+    prefijo = "finanzas/finanzas_pnl/tran_period="
+    periodos = set()
+    for blob in cliente.bucket(BUCKET).list_blobs(prefix=prefijo):
+        partes = blob.name.split("tran_period=")
+        if len(partes) > 1:
+            valor = partes[1].split("/")[0]
+            if valor.isdigit():
+                periodos.add(int(valor))
+    return sorted(periodos)
+
+def obtener_parquet_finanzas_local(periodo):
+    periodo = int(periodo)
+    ruta_gcs = (
+        f"finanzas/finanzas_pnl/tran_period={periodo}/finanzas_pnl.parquet"
+    )
+    ruta_local = CARPETA_CACHE / f"finanzas_pnl_{periodo}.parquet"
+    ruta_version = Path(str(ruta_local) + ".version")
+    ruta_verificacion = Path(str(ruta_local) + ".verificado")
+    ahora = time.time()
+    if ruta_local.exists() and ruta_verificacion.exists():
+        try:
+            if ahora - float(ruta_verificacion.read_text()) < INTERVALO_VERIFICACION:
+                return str(ruta_local)
+        except ValueError:
+            pass
+    blob = obtener_cliente_storage().bucket(BUCKET).blob(ruta_gcs)
+    blob.reload()
+    generacion = str(blob.generation)
+    version = ruta_version.read_text().strip() if ruta_version.exists() else None
+    if not ruta_local.exists() or version != generacion:
+        temporal = Path(str(ruta_local) + ".descarga")
+        blob.download_to_filename(str(temporal))
+        temporal.replace(ruta_local)
+        ruta_version.write_text(generacion)
+    ruta_verificacion.write_text(str(ahora))
+    return str(ruta_local)
+
+def consultar_finanzas_mensuales(periodos, consulta_sql, parametros=None):
+    rutas = [obtener_parquet_finanzas_local(p) for p in periodos]
+    if not rutas:
+        raise ValueError("No hay periodos financieros para consultar")
+    conexion = duckdb.connect()
+    try:
+        consulta = consulta_sql.replace("{ruta_parquet}", "read_parquet(?)")
+        return conexion.execute(consulta, [rutas] + list(parametros or [])).df()
+    finally:
+        conexion.close()

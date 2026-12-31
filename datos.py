@@ -1379,3 +1379,63 @@ def generar_indicadores_nps(publicar=False, carpeta_destino=None):
     print("Indicadores NPS actualizados correctamente.")
     return ruta
 
+
+
+# ==========================================
+# FINANZAS - P&L MENSUAL INDEPENDIENTE
+# ==========================================
+FINANZAS_METRICAS = {'ingreso_transaccional': 'tran_line_net_amt', 'fee_cmr': 'total_fee_cmr', 'subarriendos': 'subarriendo_total', 'ingresos_explotacion': 'ingresos_de_explotacion', 'costo_transaccional': 'prod_cost_amt', 'rebates': 'rebates', 'merma': 'merma', 'obsoletos': 'obsoletos', 'comision_msi': 'total_comision_msi', 'notas_credito': 'notas_credito', 'pronto_pago': 'pronto_pago', 'rebate_variable': '5801003000_desc_comerciales_volumen_variable', 'provision_inventarios': '5001100032_provision_de_diferencias_de_inventarios', 'costos_explotacion': 'costos_de_explotacion', 'margen_comercial': 'margen_comercial', 'margen_bruto': 'margen_bruto', 'remuneraciones': 'remuneraciones', 'depreciacion': 'depreciacion', 'publicidad': 'publicidad', 'ocupacion': 'ocupacion', 'operaciones': 'operaciones', 'logistica': 'logistica', 'tecnologia': 'tecnologia', 'otros_gav': 'otros_gav', 'gav_total': 'gav', 'resultado_operacional': 'resultado_operacional', 'ebitda': 'ebitda', 'ebitdar': 'ebitdar'}
+FINANZAS_DIMENSIONES = (
+    "tran_period", "tienda_name", "depart_name", "fam_name",
+    "subfam_name", "tran_channel"
+)
+
+def generar_finanzas_pnl(periodos=None, publicar=False, carpeta_destino=None):
+    """Prepara archivos mensuales. Por defecto NO publica en GCS."""
+    from google.cloud import bigquery
+    if periodos is None:
+        periodos = obtener_periodos_disponibles()
+    periodos = sorted(set(int(p) for p in periodos))
+    if not periodos:
+        raise ValueError("No hay periodos financieros seleccionados.")
+    for periodo in periodos:
+        if periodo < 200001 or periodo % 100 not in range(1, 13):
+            raise ValueError(f"Periodo financiero inválido: {periodo}")
+    columnas = list(FINANZAS_DIMENSIONES)
+    sumas = [
+        f"SUM(COALESCE(`{campo}`, 0)) AS {alias}"
+        for alias, campo in FINANZAS_METRICAS.items()
+    ]
+    # m2 es una dimensión física de tienda, no un importe transaccional.
+    seleccion = ",\n".join(columnas + sumas + ["MAX(m2) AS m2_referencia"])
+    agrupacion = ", ".join(columnas)
+    query = f"""
+        SELECT {seleccion}
+        FROM `{TABLA_TRANSACCIONAL}`
+        WHERE tran_period IN UNNEST(@periodos)
+        GROUP BY {agrupacion}
+    """
+    job_config = bigquery.QueryJobConfig(query_parameters=[
+        bigquery.ArrayQueryParameter("periodos", "INT64", periodos)
+    ])
+    df = conectar_bigquery().query(query, job_config=job_config).to_dataframe(
+        create_bqstorage_client=False
+    )
+    if df.empty:
+        raise ValueError("BigQuery no devolvió datos financieros.")
+    encontrados = set(df["tran_period"].dropna().astype(int).unique())
+    if encontrados != set(periodos):
+        raise ValueError(f"Periodos financieros faltantes: {sorted(set(periodos)-encontrados)}")
+    destino = Path(carpeta_destino) if carpeta_destino is not None else CARPETA_DATOS
+    destino.mkdir(parents=True, exist_ok=True)
+    archivos = []
+    for periodo, grupo in df.groupby("tran_period"):
+        periodo = int(periodo)
+        ruta = destino / f"finanzas_pnl_{periodo}.parquet"
+        grupo.to_parquet(ruta, index=False, compression="snappy")
+        ruta_gcs = f"finanzas/finanzas_pnl/tran_period={periodo}/finanzas_pnl.parquet"
+        if publicar:
+            subir_a_storage(ruta, ruta_gcs, publicar=True)
+        archivos.append((ruta.name, ruta_gcs))
+        print(f"Finanzas {periodo}: {len(grupo):,} filas preparadas")
+    return archivos

@@ -485,6 +485,16 @@ def actualizar_tabla_transaccional(periodos):
             )
         )
 
+    # FINANZAS: misma tabla transaccional, Parquet independientes.
+    # Se preparan junto con las fuentes comerciales, sin publicar aún.
+    from datos import generar_finanzas_pnl
+    archivos_finanzas = generar_finanzas_pnl(
+        periodos=periodos_identificadores,
+        publicar=False,
+        carpeta_destino=carpeta_ejecucion
+    )
+    archivos_publicar.extend(archivos_finanzas)
+
     # Validar todos los archivos antes de permitir su publicación
     validar_archivos_preparados(
         archivos_publicar,
@@ -549,6 +559,10 @@ def main():
                 print(
                     f"[PRUEBA] comercial/identificadores/"
                     f"tran_period={periodo}/identificadores.parquet"
+                )
+                print(
+                    f"[PRUEBA] finanzas/finanzas_pnl/"
+                    f"tran_period={periodo}/finanzas_pnl.parquet"
                 )
 
     # Preparar y validar archivos antes de solicitar publicación

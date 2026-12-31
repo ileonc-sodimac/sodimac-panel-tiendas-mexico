@@ -2422,8 +2422,166 @@ with tab1:
         )
 
 with tab2:
-    st.header("Finanzas")
-    st.write("Próximamente: indicadores financieros.")
+    st.markdown("<h2 style='text-align:center;'>Finanzas | P&L</h2>", unsafe_allow_html=True)
+    from lectura_datos import (
+        obtener_periodos_finanzas_disponibles, consultar_finanzas_mensuales
+    )
+    @st.cache_data(ttl=3600)
+    def opciones_financieras(periodos):
+        return consultar_finanzas_mensuales(periodos, """
+            SELECT DISTINCT tran_period, tienda_name, depart_name,
+                fam_name, subfam_name, tran_channel
+            FROM {ruta_parquet}
+        """)
+    periodos_finanzas = obtener_periodos_finanzas_disponibles()
+    if not periodos_finanzas:
+        st.info("Aún no hay Parquet financieros publicados. Ejecuta la actualización financiera primero.")
+    else:
+        opciones_finanzas = opciones_financieras(tuple(periodos_finanzas))
+        filtros_finanzas = {
+            "Periodo": "tran_period", "Tienda": "tienda_name",
+            "Departamento": "depart_name", "Familia": "fam_name",
+            "Subfamilia": "subfam_name", "Canal": "tran_channel"
+        }
+        seleccion_finanzas = {}
+        st.markdown("<h3 style='text-align:center;'>Filtros financieros</h3>", unsafe_allow_html=True)
+        columnas_finanzas = st.columns(3)
+        for indice, (nombre, campo) in enumerate(filtros_finanzas.items()):
+            opciones_actuales = opciones_finanzas
+            for anterior, valores in seleccion_finanzas.items():
+                if valores:
+                    opciones_actuales = opciones_actuales[opciones_actuales[anterior].isin(valores)]
+            valores_posibles = sorted(opciones_actuales[campo].dropna().unique().tolist())
+            with columnas_finanzas[indice % 3]:
+                seleccion_finanzas[campo] = st.multiselect(
+                    nombre, valores_posibles, key=f"finanzas_{campo}"
+                )
+        periodos_consulta = (
+            [int(x) for x in seleccion_finanzas["tran_period"]]
+            if seleccion_finanzas["tran_period"] else periodos_finanzas
+        )
+        condiciones_finanzas, parametros_finanzas = [], []
+        for campo, valores in seleccion_finanzas.items():
+            if campo != "tran_period" and valores:
+                condiciones_finanzas.append(f"{campo} IN ({', '.join(['?'] * len(valores))})")
+                parametros_finanzas.extend(valores)
+        where_finanzas = "WHERE " + " AND ".join(condiciones_finanzas) if condiciones_finanzas else ""
+        from datos import FINANZAS_METRICAS
+        # Solo se recuperan los importes agregados, no las filas transaccionales.
+        campos_finanzas = list(FINANZAS_METRICAS)
+        sumas_finanzas = ", ".join(f"SUM({c}) AS {c}" for c in campos_finanzas)
+        query_finanzas = f"""
+            SELECT tran_period, {sumas_finanzas}
+            FROM {{ruta_parquet}}
+            {where_finanzas}
+            GROUP BY tran_period ORDER BY tran_period
+        """
+        df_pnl = consultar_finanzas_mensuales(
+            periodos_consulta, query_finanzas, parametros_finanzas
+        )
+        # Superficie única por tienda, independiente del número de meses.
+        query_superficie = f"""
+            SELECT tienda_name, MAX(m2_referencia) AS m2
+            FROM {{ruta_parquet}}
+            {where_finanzas}
+            GROUP BY tienda_name
+        """
+        df_superficie = consultar_finanzas_mensuales(
+            periodos_consulta, query_superficie, parametros_finanzas
+        )
+        m2_total = float(df_superficie["m2"].fillna(0).sum())
+        estructura_pnl = [
+            ("1.1 Ingreso Transaccional", "ingreso_transaccional"),
+            ("1.2 Fee CMR", "fee_cmr"),
+            ("1.3 Subarriendos", "subarriendos"),
+            ("1 Ingresos de Explotación", "ingresos_explotacion"),
+            ("2.1 Costo Transaccional", "costo_transaccional"),
+            ("2.2 Rebates", "rebates"),
+            ("2.3 Merma", "merma"),
+            ("2.4 Obsoletos", "obsoletos"),
+            ("2.5 Total Comisión MSI", "comision_msi"),
+            ("2.6 Notas de Crédito", "notas_credito"),
+            ("2.7 Pronto Pago", "pronto_pago"),
+            ("2.8 Rebate Variable", "rebate_variable"),
+            ("2.9 Provisión de Diferencias de Inventarios", "provision_inventarios"),
+            ("2 Costos de Explotación", "costos_explotacion"),
+            ("3 Margen Comercial", "margen_comercial"),
+            ("4 Margen Bruto", "margen_bruto"),
+            ("5.1 Remuneraciones", "remuneraciones"),
+            ("5.2 Depreciación", "depreciacion"),
+            ("5.3 Publicidad", "publicidad"),
+            ("5.4 Ocupación", "ocupacion"),
+            ("5.5 Operaciones", "operaciones"),
+            ("5.6 Logística", "logistica"),
+            ("5.7 Tecnología", "tecnologia"),
+            ("5.8 Otros GAV", "otros_gav"),
+            ("5 GAV Total", "gav_total"),
+            ("6 Resultado Operacional", "resultado_operacional"),
+            ("6.1 Margen Operacional (%)", "margen_operacional_pct"),
+            ("7 EBITDA", "ebitda"),
+            ("8 EBITDAR", "ebitdar")
+        ]
+        tabla_pnl = []
+        for etiqueta, campo in estructura_pnl:
+            fila = {"Concepto": etiqueta}
+            for periodo in periodos_consulta:
+                df_mes = df_pnl[df_pnl["tran_period"] == periodo]
+                if campo == "margen_operacional_pct":
+                    ingresos_mes = float(df_mes["ingresos_explotacion"].sum())
+                    valor = (100 * float(df_mes["resultado_operacional"].sum()) / ingresos_mes
+                             if ingresos_mes else None)
+                else:
+                    valor = float(df_mes[campo].sum())
+                fila[str(periodo)] = valor
+            if campo == "margen_operacional_pct":
+                ingresos_total = float(df_pnl["ingresos_explotacion"].sum())
+                fila["Total acumulado"] = (
+                    100 * float(df_pnl["resultado_operacional"].sum()) / ingresos_total
+                    if ingresos_total else None
+                )
+            else:
+                fila["Total acumulado"] = float(df_pnl[campo].sum())
+            tabla_pnl.append(fila)
+        tabla_pnl = pd.DataFrame(tabla_pnl)
+        # Tarjetas calculadas sobre el periodo completo y los filtros financieros.
+        total_resultado = float(df_pnl["resultado_operacional"].sum())
+        total_ingresos = float(df_pnl["ingresos_explotacion"].sum())
+        total_bruto = float(df_pnl["margen_bruto"].sum())
+        total_gav = float(df_pnl["gav_total"].sum())
+        total_ebitda = float(df_pnl["ebitda"].sum())
+        margen_operacional = (100 * total_resultado / total_ingresos
+                              if total_ingresos else None)
+        ebitda_m2 = total_ebitda / m2_total if m2_total else None
+        tarjetas = [
+            ("Resultado operacional", f"${total_resultado:,.0f}"),
+            ("Margen operacional", f"{margen_operacional:,.2f}%" if margen_operacional is not None else "No aplicable"),
+            ("Margen bruto", f"${total_bruto:,.0f}"),
+            ("GAV total", f"${total_gav:,.0f}"),
+            ("EBITDA por m²", f"${ebitda_m2:,.2f}" if ebitda_m2 is not None else "No aplicable")
+        ]
+        columnas_tarjetas = st.columns(5)
+        for columna, (titulo, valor) in zip(columnas_tarjetas, tarjetas):
+            with columna:
+                st.metric(titulo, valor)
+        st.markdown("<h3 style='text-align:center;'>Estado de resultados</h3>", unsafe_allow_html=True)
+        st.caption(f"Superficie considerada una sola vez por tienda: {m2_total:,.0f} m². Importes en MXN, salvo margen operacional (%).")
+        columnas_numericas = [c for c in tabla_pnl.columns if c != "Concepto"]
+        tabla_visual = tabla_pnl.copy()
+        for columna in columnas_numericas:
+            tabla_visual[columna] = [
+                "No aplicable" if pd.isna(valor) else
+                (f"{valor:,.2f}%" if concepto == "6.1 Margen Operacional (%)" else f"{valor:,.2f}")
+                for concepto, valor in zip(tabla_pnl["Concepto"], tabla_pnl[columna])
+            ]
+        st.dataframe(
+            tabla_visual.style.apply(lambda fila: [
+                "background-color: #E7F1FA; font-weight: bold" if
+                fila["Concepto"].split(" ")[0] in {"1", "2", "3", "4", "5", "6", "7", "8", "9"}
+                else "" for _ in fila
+            ], axis=1),
+            use_container_width=True, hide_index=True
+        )
+        st.caption("Los subtotales se toman de los campos calculados de BigQuery. Validar conciliación financiera antes de publicar.")
 
 # ==========================================
 # HOJA OPERATIVA - DEVOLUCIONES
