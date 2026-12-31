@@ -57,11 +57,11 @@ def consultar_identificacion_compras_duckdb(
     consulta_sql,
     parametros=None
 ):
-
-    return consultar_parquet_comercial(
-        "comercial_identificacion_compras.parquet",
-        consulta_sql,
-        parametros
+    return consultar_parquets_comerciales_mensuales(
+        fuente="identificacion_compras",
+        periodos=periodos_cargar,
+        consulta_sql=consulta_sql,
+        parametros=parametros
     )
 
 # ==========================================
@@ -72,12 +72,26 @@ def consultar_indicadores_comerciales_duckdb(
     consulta_sql,
     parametros=None
 ):
+    periodos = obtener_periodos_consulta_comercial()
 
-    return consultar_parquet_comercial(
-        "comercial_indicadores.parquet",
+    return consultar_indicadores_comerciales_mensuales(
+        periodos,
         consulta_sql,
         parametros
     )
+
+# ==========================================
+# PERIODOS PARA CONSULTAS COMERCIALES
+# ==========================================
+def obtener_periodos_consulta_comercial():
+    periodos = obtener_periodos_mensuales()
+
+    if not periodos:
+        raise ValueError(
+            "No existen Parquet comerciales mensuales disponibles."
+        )
+
+    return periodos
 
 # ==========================================
 # CONSULTA MENSUAL DE INDICADORES COMERCIALES
@@ -178,7 +192,9 @@ def obtener_periodos_mensuales():
 # CARGA DE OPCIONES COMERCIALES CON DUCKDB
 # ==========================================
 
-df_comercial = obtener_opciones_filtros_duckdb()
+df_comercial = obtener_opciones_filtros_mensuales(
+    obtener_periodos_consulta_comercial()
+)
 
 # ==========================================
 # FILTROS DINÁMICOS PARA DUCKDB
@@ -813,10 +829,13 @@ consulta_pago = f"""
 """
 
 
-df_medios_pago = consultar_parquet_comercial(
-    "comercial_medios_pago.parquet",
-    consulta_pago,
-    parametros_pago
+from lectura_datos import consultar_parquets_comerciales_mensuales
+
+df_medios_pago = consultar_parquets_comerciales_mensuales(
+    fuente="medios_pago",
+    periodos=periodos_cargar,
+    consulta_sql=consulta_pago,
+    parametros=parametros_pago
 )
 
 # ==========================================
@@ -827,11 +846,11 @@ def consultar_promociones_marcas_duckdb(
     consulta_sql,
     parametros=None
 ):
-
-    return consultar_parquet_comercial(
-        "comercial_promociones_marcas.parquet",
-        consulta_sql,
-        parametros
+    return consultar_parquets_comerciales_mensuales(
+        fuente="promociones_marcas",
+        periodos=periodos_cargar,
+        consulta_sql=consulta_sql,
+        parametros=parametros
     )
 
 # ==========================================
