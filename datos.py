@@ -49,7 +49,7 @@ def obtener_ruta_parquet_mensual(fuente, periodo):
 # ==========================================
 # GENERAR ARCHIVOS PARQUET POR MES
 # ==========================================
-def guardar_parquets_mensuales(df, fuente, publicar=False):
+def guardar_parquets_mensuales(df, fuente, publicar=False, carpeta_destino=None):
     if df.empty:
         raise ValueError(
             f"La fuente {fuente} no contiene registros."
@@ -72,6 +72,9 @@ def guardar_parquets_mensuales(df, fuente, publicar=False):
             fuente,
             periodo
         )
+
+        if carpeta_destino is not None:
+            ruta_local = Path(carpeta_destino) / ruta_local.name
 
         df_periodo.to_parquet(
             ruta_local,
@@ -207,7 +210,7 @@ def subir_a_storage(ruta_local, ruta_gcs, publicar=True):
 # CONSULTAS DE HOJA COMERCIAL
 # ==========================================
 
-def generar_hoja_comercial(periodos=None, publicar=True):
+def generar_hoja_comercial(periodos=None, publicar=True, carpeta_destino=None):
     """
     Genera los indicadores comerciales agregados
     por periodo, tienda, departamento, familia,
@@ -294,7 +297,8 @@ def generar_hoja_comercial(periodos=None, publicar=True):
     archivos_generados = guardar_parquets_mensuales(
         df=df,
         fuente="indicadores",
-        publicar=publicar
+        publicar=publicar,
+        carpeta_destino=carpeta_destino
     )
 
     print(f"Archivos mensuales generados: {len(archivos_generados)}")
@@ -304,7 +308,7 @@ def generar_hoja_comercial(periodos=None, publicar=True):
 # IDENTIFICADORES POR PERIODO
 # ==========================================
 
-def generar_identificadores_periodo(periodo, publicar=True):
+def generar_identificadores_periodo(periodo, publicar=True, carpeta_destino=None):
 
     print(f"Generando identificadores del periodo {periodo}...")
 
@@ -356,6 +360,9 @@ def generar_identificadores_periodo(periodo, publicar=True):
 
     ruta = CARPETA_DATOS / f"identificadores_{periodo}.parquet"
 
+    if carpeta_destino is not None:
+        ruta = Path(carpeta_destino) / ruta.name
+
     df.to_parquet(ruta, index=False)
 
     print(f"Registros generados: {len(df):,}")
@@ -377,7 +384,7 @@ def generar_identificadores_periodo(periodo, publicar=True):
 # MEDIOS DE PAGO
 # ==========================================
 
-def generar_medios_pago(periodos=None, publicar=True):
+def generar_medios_pago(periodos=None, publicar=True, carpeta_destino=None):
     
     print("Generando datos de medios de pago...")
 
@@ -491,11 +498,11 @@ def generar_medios_pago(periodos=None, publicar=True):
 
     ruta = CARPETA_DATOS / "comercial_medios_pago.parquet"
 
-    # Generar Parquet independientes por mes
     archivos_generados = guardar_parquets_mensuales(
         df=df,
         fuente="medios_pago",
-        publicar=publicar
+        publicar=publicar,
+        carpeta_destino=carpeta_destino
     )
 
     print(f"Archivos mensuales generados: {len(archivos_generados)}")
@@ -506,7 +513,7 @@ def generar_medios_pago(periodos=None, publicar=True):
 # ==========================================
 
 
-def generar_promociones_marcas(periodos=None, publicar=True):
+def generar_promociones_marcas(periodos=None, publicar=True, carpeta_destino=None):
     """
     Origen:
         sod-mx-bi-sandbox.panel_tiendas.transaccional
@@ -601,7 +608,8 @@ def generar_promociones_marcas(periodos=None, publicar=True):
     archivos_generados = guardar_parquets_mensuales(
         df=df,
         fuente="promociones_marcas",
-        publicar=publicar
+        publicar=publicar,
+        carpeta_destino=carpeta_destino
     )
 
     print(f"Archivos mensuales generados: {len(archivos_generados)}")
@@ -611,7 +619,7 @@ def generar_promociones_marcas(periodos=None, publicar=True):
 # IDENTIFICACIÓN DE CLIENTES Y NÚMERO DE COMPRA
 # ==========================================
 
-def generar_identificacion_y_compras(periodos=None, publicar=True):
+def generar_identificacion_y_compras(periodos=None, publicar=True, carpeta_destino=None):
     
     print("Generando identificación de clientes y número de compra...")
 
@@ -695,7 +703,8 @@ def generar_identificacion_y_compras(periodos=None, publicar=True):
     archivos_generados = guardar_parquets_mensuales(
         df=df,
         fuente="identificacion_compras",
-        publicar=publicar
+        publicar=publicar,
+        carpeta_destino=carpeta_destino
     )
 
     print(f"Archivos mensuales generados: {len(archivos_generados)}")

@@ -166,6 +166,15 @@ def probar_indicadores_duckdb():
     )
 
 # ==========================================
+# PERIODOS DISPONIBLES EN PARQUET MENSUALES
+# ==========================================
+from lectura_datos import obtener_periodos_comerciales_disponibles
+
+@st.cache_data(ttl=3600)
+def obtener_periodos_mensuales():
+    return obtener_periodos_comerciales_disponibles()
+
+# ==========================================
 # CARGA DE OPCIONES COMERCIALES CON DUCKDB
 # ==========================================
 

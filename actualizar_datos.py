@@ -83,7 +83,7 @@ def seleccionar_periodos():
 # ==========================================
 # VALIDAR ARCHIVOS ANTES DE PUBLICAR
 # ==========================================
-def validar_archivos_preparados(archivos_publicar):
+def validar_archivos_preparados(archivos_publicar, carpeta_ejecucion):
     from datos import CARPETA_DATOS
 
     if not archivos_publicar:
@@ -92,8 +92,8 @@ def validar_archivos_preparados(archivos_publicar):
         )
 
     for nombre_archivo, ruta_gcs in archivos_publicar:
-        ruta_local = CARPETA_DATOS / nombre_archivo
-
+        ruta_local = carpeta_ejecucion / nombre_archivo
+        
         if not ruta_local.exists():
             raise FileNotFoundError(
                 f"Falta el archivo preparado: {ruta_local}"
@@ -108,8 +108,8 @@ def validar_archivos_preparados(archivos_publicar):
     import duckdb
 
     for nombre_archivo, ruta_gcs in archivos_publicar:
-        ruta_local = CARPETA_DATOS / nombre_archivo
-
+        ruta_local = carpeta_ejecucion / nombre_archivo
+        
         if "tran_period=" in ruta_gcs:
             periodo_esperado = int(
                 ruta_gcs.split("tran_period=")[1].split("/")[0]
@@ -149,7 +149,7 @@ def validar_archivos_preparados(archivos_publicar):
         f"{len(archivos_publicar)} archivos preparados."
     )
 
-def publicar_archivos_preparados(archivos_publicar):
+def publicar_archivos_preparados(archivos_publicar, carpeta_ejecucion):
     """
     Publica los Parquet previamente preparados.
     """
@@ -157,8 +157,8 @@ def publicar_archivos_preparados(archivos_publicar):
     from datos import CARPETA_DATOS, subir_a_storage
 
     for nombre_archivo, ruta_gcs in archivos_publicar:
-        ruta_local = CARPETA_DATOS / nombre_archivo
-
+        ruta_local = carpeta_ejecucion / nombre_archivo
+        
         if not ruta_local.exists():
             raise FileNotFoundError(
                 f"No existe el archivo preparado: {ruta_local}"
@@ -179,8 +179,8 @@ def publicar_archivos_preparados(archivos_publicar):
 
     try:
         for nombre_archivo, ruta_gcs in archivos_publicar:
-            ruta_local = CARPETA_DATOS / nombre_archivo
-
+            ruta_local = carpeta_ejecucion / nombre_archivo
+        
             archivos_intentados.append(ruta_gcs)
 
             subir_a_storage(
@@ -222,12 +222,63 @@ def actualizar_tabla_transaccional(periodos):
     Prepara todas las fuentes antes de publicarlas.
     """
 
+    # Obtener todos los periodos cuando se solicita el histórico
+    if periodos is None:
+        periodos = obtener_periodos_disponibles()
+
+    print(f"Periodos que se procesarán: {len(periodos)}")
+
+    # Identificar cada ejecución de actualización
+    from datetime import datetime
+
+    identificador_ejecucion = datetime.now().strftime(
+        "%Y%m%d_%H%M%S"
+    )
+
+    print(f"Identificador de ejecución: {identificador_ejecucion}")
+
+    # Crear carpeta temporal para esta ejecución
+    from pathlib import Path
+    from datos import CARPETA_DATOS
+
+    carpeta_ejecucion = (
+        CARPETA_DATOS /
+        "ejecuciones" /
+        identificador_ejecucion
+    )
+
+    carpeta_ejecucion.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    print(f"Carpeta de ejecución: {carpeta_ejecucion}")
+
     print("\n=== PREPARANDO FUENTES COMERCIALES ===")
 
-    generar_hoja_comercial(periodos, publicar=False)
-    generar_medios_pago(periodos, publicar=False)
-    generar_promociones_marcas(periodos, publicar=False)
-    generar_identificacion_y_compras(periodos, publicar=False)
+    generar_hoja_comercial(
+        periodos,
+        publicar=False,
+        carpeta_destino=carpeta_ejecucion
+    )
+
+    generar_medios_pago(
+        periodos,
+        publicar=False,
+        carpeta_destino=carpeta_ejecucion
+    )
+
+    generar_promociones_marcas(
+        periodos,
+        publicar=False,
+        carpeta_destino=carpeta_ejecucion
+    )
+
+    generar_identificacion_y_compras(
+        periodos,
+        publicar=False,
+        carpeta_destino=carpeta_ejecucion
+    )
 
     if periodos is None:
         periodos_identificadores = obtener_periodos_disponibles()
@@ -237,7 +288,8 @@ def actualizar_tabla_transaccional(periodos):
     for periodo in periodos_identificadores:
         generar_identificadores_periodo(
             periodo,
-            publicar=False
+            publicar=False,
+            carpeta_destino=carpeta_ejecucion
         )
 
     archivos_publicar = []
@@ -270,11 +322,14 @@ def actualizar_tabla_transaccional(periodos):
         )
 
     # Validar todos los archivos antes de permitir su publicación
-    validar_archivos_preparados(archivos_publicar)
+    validar_archivos_preparados(
+        archivos_publicar,
+        carpeta_ejecucion
+    )
 
     print("\nTodas las fuentes se prepararon y validaron correctamente.")
 
-    return archivos_publicar
+    return archivos_publicar, carpeta_ejecucion
 
 def main():
     print("\n=== ACTUALIZACIÓN DE DATOS DEL DASHBOARD ===")
@@ -334,12 +389,16 @@ def main():
 
     # Preparar y validar archivos antes de solicitar publicación
     archivos_preparados = []
+    carpeta_ejecucion = None
 
     for tabla in tablas:
         if tabla == "transaccional":
-            archivos_preparados.extend(
-                actualizar_tabla_transaccional(periodos)
+            archivos_tabla, carpeta_tabla = actualizar_tabla_transaccional(
+                periodos
             )
+
+            archivos_preparados.extend(archivos_tabla)
+            carpeta_ejecucion = carpeta_tabla
 
     print(
         f"\nArchivos preparados y validados: "
@@ -361,7 +420,8 @@ def main():
     print("\n=== INICIANDO PUBLICACIÓN ===")
 
     publicar_archivos_preparados(
-        archivos_preparados
+        archivos_preparados,
+        carpeta_ejecucion
     )
 
     print("\nActualización completada correctamente.")
