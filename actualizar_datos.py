@@ -149,6 +149,99 @@ def validar_archivos_preparados(archivos_publicar, carpeta_ejecucion):
         f"{len(archivos_publicar)} archivos preparados."
     )
 
+# ==========================================
+# RECUPERAR PUBLICACIÓN INTERRUMPIDA
+# ==========================================
+def recuperar_publicacion_interrumpida(carpeta_ejecucion):
+    import json
+
+    ruta_registro = carpeta_ejecucion / "registro_publicacion.json"
+
+    if not ruta_registro.exists():
+        raise FileNotFoundError(
+            "No existe un registro de publicación para recuperar."
+        )
+
+    registro = json.loads(
+        ruta_registro.read_text(encoding="utf-8")
+    )
+
+    if registro.get("estado") == "completado":
+        print("La publicación ya está completada.")
+        return
+
+    archivos_afectados = [
+        archivo
+        for archivo in registro.get("archivos", [])
+        if archivo.get("estado_archivo") in ("publicando", "publicado")
+    ]
+
+    print(f"Archivos que se intentarán recuperar: {len(archivos_afectados)}")
+
+    errores = []
+
+    for archivo in reversed(archivos_afectados):
+        try:
+            restaurar_parquet(
+                archivo.get("respaldo"),
+                archivo["ruta_gcs"]
+            )
+        except Exception as error:
+            errores.append(
+                f"{archivo['ruta_gcs']}: {error}"
+            )
+
+    if errores:
+        registro["estado"] = "recuperacion_incompleta"
+        registro["errores_recuperacion"] = errores
+    else:
+        registro["estado"] = "recuperado"
+
+    ruta_registro.write_text(
+        json.dumps(registro, indent=4),
+        encoding="utf-8"
+    )
+
+    if errores:
+        raise RuntimeError(
+            "Algunos archivos no pudieron recuperarse."
+        )
+
+    print("Publicación anterior recuperada correctamente.")
+
+# ==========================================
+# DETECTAR PUBLICACIONES INCOMPLETAS
+# ==========================================
+def revisar_publicacion_incompleta(carpeta_ejecucion):
+    import json
+
+    ruta_registro = carpeta_ejecucion / "registro_publicacion.json"
+
+    if not ruta_registro.exists():
+        print("No existe un registro de publicación anterior.")
+        return False
+
+    registro = json.loads(
+        ruta_registro.read_text(encoding="utf-8")
+    )
+
+    if registro.get("estado") == "completado":
+        print("La publicación anterior terminó correctamente.")
+        return False
+
+    print("\nATENCIÓN: existe una publicación incompleta.")
+    print(f"Estado: {registro.get('estado')}")
+
+    archivos_afectados = [
+        archivo
+        for archivo in registro.get("archivos", [])
+        if archivo.get("estado_archivo") in ("publicando", "publicado")
+    ]
+
+    print(f"Archivos potencialmente afectados: {len(archivos_afectados)}")
+
+    return True
+
 def publicar_archivos_preparados(archivos_publicar, carpeta_ejecucion):
     """
     Publica los Parquet previamente preparados.
@@ -164,6 +257,27 @@ def publicar_archivos_preparados(archivos_publicar, carpeta_ejecucion):
                 f"No existe el archivo preparado: {ruta_local}"
             )
 
+    # Registrar los archivos que se intentarán publicar
+    import json
+
+    ruta_registro = carpeta_ejecucion / "registro_publicacion.json"
+
+    registro = {
+        "estado": "preparado",
+        "archivos": [
+            {
+                "nombre": nombre_archivo,
+                "ruta_gcs": ruta_gcs
+            }
+            for nombre_archivo, ruta_gcs in archivos_publicar
+        ]
+    }
+
+    ruta_registro.write_text(
+        json.dumps(registro, indent=4),
+        encoding="utf-8"
+    )
+
     # Respaldar todos los archivos antes de publicar
     respaldos = {}
 
@@ -172,6 +286,16 @@ def publicar_archivos_preparados(archivos_publicar, carpeta_ejecucion):
     for nombre_archivo, ruta_gcs in archivos_publicar:
         ruta_respaldo = respaldar_parquet(ruta_gcs)
         respaldos[ruta_gcs] = ruta_respaldo
+
+        for archivo in registro["archivos"]:
+            if archivo["ruta_gcs"] == ruta_gcs:
+                archivo["respaldo"] = ruta_respaldo
+                break
+
+        ruta_registro.write_text(
+            json.dumps(registro, indent=4),
+            encoding="utf-8"
+        )
 
     print("\n=== PUBLICANDO ARCHIVOS ===")
 
@@ -183,14 +307,46 @@ def publicar_archivos_preparados(archivos_publicar, carpeta_ejecucion):
         
             archivos_intentados.append(ruta_gcs)
 
+            # Registrar el archivo antes de intentar subirlo
+            for archivo in registro["archivos"]:
+                if archivo["ruta_gcs"] == ruta_gcs:
+                    archivo["estado_archivo"] = "publicando"
+                    break
+
+            ruta_registro.write_text(
+                json.dumps(registro, indent=4),
+                encoding="utf-8"
+            )
+
             subir_a_storage(
                 ruta_local=ruta_local,
                 ruta_gcs=ruta_gcs,
                 publicar=True
             )
 
+            # Registrar publicación exitosa
+            for archivo in registro["archivos"]:
+                if archivo["ruta_gcs"] == ruta_gcs:
+                    archivo["publicado"] = True
+                    archivo["estado_archivo"] = "publicado"
+                    break
+
+            ruta_registro.write_text(
+                json.dumps(registro, indent=4),
+                encoding="utf-8"
+            )
+
     except Exception as error:
         print(f"\nError durante la publicación: {error}")
+
+        registro["estado"] = "error"
+        registro["mensaje_error"] = str(error)
+
+        ruta_registro.write_text(
+            json.dumps(registro, indent=4),
+            encoding="utf-8"
+        )
+
         print("Restaurando las versiones anteriores...")
 
         errores_restauracion = []
@@ -214,6 +370,14 @@ def publicar_archivos_preparados(archivos_publicar, carpeta_ejecucion):
         raise RuntimeError(
             "La actualización falló. Se intentó restaurar el histórico."
         ) from error
+
+    # Registrar finalización exitosa
+    registro["estado"] = "completado"
+
+    ruta_registro.write_text(
+        json.dumps(registro, indent=4),
+        encoding="utf-8"
+    )
 
     print("\nTodos los archivos fueron publicados.")
 
