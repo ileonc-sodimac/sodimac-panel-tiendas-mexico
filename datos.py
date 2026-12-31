@@ -768,3 +768,614 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+# ==========================================
+# DEVOLUCIONES - EXTRACCIÓN Y ALMACENAMIENTO
+# ==========================================
+
+def generar_devoluciones(publicar=False, carpeta_destino=None):
+
+    print("Iniciando actualización de Devoluciones...")
+
+    client = conectar_bigquery()
+
+    query = f"""
+        SELECT
+            fecha_devolucion,
+            nombre_tienda,
+            motivo_devolucion,
+            departamento,
+            familia,
+            tipo_marca,
+            origen_producto,
+            piezas,
+            venta
+        FROM `{PROYECTO}.{DATASET}.devoluciones`
+    """
+
+    df = client.query(query).to_dataframe(
+        create_bqstorage_client=False
+    )
+
+    df["piezas"] = pd.to_numeric(
+        df["piezas"],
+        errors="raise"
+    )
+
+    df["venta"] = pd.to_numeric(
+        df["venta"],
+        errors="raise"
+    )
+
+    print(f"Registros descargados: {len(df):,}")
+    print(f"Total piezas: {df['piezas'].sum():,.0f}")
+    print(f"Total venta: ${df['venta'].sum():,.2f}")
+
+    ruta = CARPETA_DATOS / "devoluciones.parquet"
+    if carpeta_destino is not None:
+        ruta = Path(carpeta_destino) / ruta.name
+
+    df.to_parquet(
+        ruta,
+        index=False,
+        compression="snappy"
+    )
+
+    if publicar:
+        subir_a_storage(
+            ruta_local=ruta,
+            ruta_gcs="devoluciones/devoluciones.parquet",
+            publicar=True
+        )
+
+    print("Devoluciones actualizadas correctamente.")
+    return ruta
+
+# ==========================================
+# INVENTARIO - EXTRACCIÓN Y ALMACENAMIENTO
+# ==========================================
+
+def generar_inventario(publicar=False, carpeta_destino=None):
+
+    print("Iniciando actualización de Inventarios...")
+
+    client = conectar_bigquery()
+
+    query = f"""
+        SELECT
+            FECHA_SNAPSHOT,
+            nombre_tienda,
+            hier_family_name,
+            hier_subfamily_name,
+            inventory_type_desc,
+            ON_HAND_COST_AMT,
+            ON_HAND_QTY,
+            TO_IN_TRANSIT_QTY,
+            TO_IN_TRANSIT_COST_AMT,
+            TOTAL,
+            TOTAL_UNIDADES
+
+        FROM `{PROYECTO}.{DATASET}.inventario`
+    """
+
+    df = client.query(query).to_dataframe(
+        create_bqstorage_client=False
+    )
+
+
+    # ======================================
+    # NORMALIZAR FECHA SNAPSHOT
+    # ======================================
+
+    df["FECHA_SNAPSHOT"] = (
+        pd.to_datetime(
+            df["FECHA_SNAPSHOT"],
+            errors="raise"
+        )
+        .dt.strftime("%Y-%m-%d")
+    )
+
+    # ======================================
+    # VALIDAR CAMPOS NUMÉRICOS
+    # ======================================
+
+    campos_numericos = [
+        "ON_HAND_COST_AMT",
+        "ON_HAND_QTY",
+        "TO_IN_TRANSIT_QTY",
+        "TO_IN_TRANSIT_COST_AMT",
+        "TOTAL",
+        "TOTAL_UNIDADES"
+    ]
+
+    for campo in campos_numericos:
+
+        df[campo] = pd.to_numeric(
+            df[campo],
+            errors="raise"
+        )
+
+    # ======================================
+    # VALIDAR RESULTADOS
+    # ======================================
+
+    print(f"Registros descargados: {len(df):,}")
+
+    print(
+        f"Inventario físico: "
+        f"${df['ON_HAND_COST_AMT'].sum():,.2f}"
+    )
+
+    print(
+        f"Inventario en tránsito: "
+        f"${df['TO_IN_TRANSIT_COST_AMT'].sum():,.2f}"
+    )
+
+    print(
+        f"Unidades físicas: "
+        f"{df['ON_HAND_QTY'].sum():,.0f}"
+    )
+
+    print(
+        f"Unidades en tránsito: "
+        f"{df['TO_IN_TRANSIT_QTY'].sum():,.0f}"
+    )
+
+    # ======================================
+    # GENERAR PARQUET
+    # ======================================
+
+    ruta = CARPETA_DATOS / "inventario.parquet"
+    if carpeta_destino is not None:
+        ruta = Path(carpeta_destino) / ruta.name
+
+    df.to_parquet(
+        ruta,
+        index=False,
+        compression="snappy"
+    )
+
+    print(f"Archivo generado: {ruta}")
+
+    # ======================================
+    # SUBIR A GOOGLE CLOUD STORAGE
+    # ======================================
+
+    if publicar:
+        subir_a_storage(
+            ruta_local=ruta,
+            ruta_gcs="inventario/inventario.parquet",
+            publicar=True
+        )
+
+    print("Inventarios actualizados correctamente.")
+    return ruta
+
+# ==========================================
+# TRÁFICO EN TIENDAS - EXTRACCIÓN Y ALMACENAMIENTO
+# ==========================================
+
+def generar_trafico(publicar=False, carpeta_destino=None):
+
+    print("Iniciando actualización de Tráfico en tiendas...")
+
+    client = conectar_bigquery()
+
+    # ======================================
+    # CONSULTA BIGQUERY
+    # ======================================
+
+    query = f"""
+        SELECT
+            Anio,
+            Mes,
+            Nombre_Tienda,
+            Entradas,
+            Factor
+
+        FROM `{PROYECTO}.{DATASET}.trafico`
+    """
+
+    print("Ejecutando consulta en BigQuery...")
+
+    df = client.query(query).to_dataframe(
+        create_bqstorage_client=False
+    )
+
+    # ======================================
+    # VALIDAR CAMPOS NUMÉRICOS
+    # ======================================
+
+    df["Anio"] = pd.to_numeric(
+        df["Anio"],
+        errors="raise"
+    )
+
+    df["Entradas"] = pd.to_numeric(
+        df["Entradas"],
+        errors="raise"
+    )
+
+    df["Factor"] = pd.to_numeric(
+        df["Factor"],
+        errors="raise"
+    )
+
+    # ======================================
+    # VALIDAR RESULTADOS
+    # ======================================
+
+    print(f"Registros descargados: {len(df):,}")
+
+    print(
+        f"Total entradas: "
+        f"{df['Entradas'].sum():,.0f}"
+    )
+
+    print(
+        f"Total factor: "
+        f"{df['Factor'].sum():,.2f}"
+    )
+
+    print(
+        f"Años disponibles: "
+        f"{sorted(df['Anio'].dropna().unique().tolist())}"
+    )
+
+    # ======================================
+    # GENERAR ARCHIVO PARQUET
+    # ======================================
+
+    ruta = CARPETA_DATOS / "trafico.parquet"
+    if carpeta_destino is not None:
+        ruta = Path(carpeta_destino) / ruta.name
+
+    df.to_parquet(
+        ruta,
+        index=False,
+        compression="snappy"
+    )
+
+    print(f"Archivo generado: {ruta}")
+
+    # ======================================
+    # SUBIR A GOOGLE CLOUD STORAGE
+    # ======================================
+
+    if publicar:
+        subir_a_storage(
+            ruta_local=ruta,
+            ruta_gcs="trafico/trafico.parquet",
+            publicar=True
+        )
+
+    print("Tráfico en tiendas actualizado correctamente.")
+    return ruta
+
+   # ==========================================
+# SURTIDO - EXTRACCIÓN Y ALMACENAMIENTO
+# ==========================================
+
+def generar_surtido(publicar=False, carpeta_destino=None):
+
+    print("Iniciando actualización de Surtido...")
+
+    client = conectar_bigquery()
+
+    # ======================================
+    # CONSULTA BIGQUERY
+    # ======================================
+
+    query = f"""
+        SELECT
+            CAST(FECHA_SNAPSHOT AS STRING) AS FECHA_SNAPSHOT,
+            TIENDA,
+            TIENDA_CON_NUMERO,
+            DEPARTAMENTO,
+            FAMILIA,
+            SUB_FAMILIA,
+            surtido_nuevo,
+            total_skus
+
+        FROM `{PROYECTO}.{DATASET}.surtido`
+    """
+
+    print("Ejecutando consulta en BigQuery...")
+
+    df = client.query(query).to_dataframe(
+        create_bqstorage_client=False
+    )
+
+    # ======================================
+    # VALIDAR CAMPOS NUMÉRICOS
+    # ======================================
+
+    df["total_skus"] = pd.to_numeric(
+        df["total_skus"],
+        errors="raise"
+    )
+
+    # ======================================
+    # VALIDAR RESULTADOS
+    # ======================================
+
+    print(f"Registros descargados: {len(df):,}")
+
+    print(
+        f"Total SKU: "
+        f"{df['total_skus'].sum():,.0f}"
+    )
+
+    print(
+        "Snapshots disponibles:"
+    )
+
+    for fecha in sorted(
+        df["FECHA_SNAPSHOT"].dropna().unique().tolist()
+    ):
+        print(f"  - {fecha}")
+
+    # ======================================
+    # GENERAR ARCHIVO PARQUET
+    # ======================================
+
+    ruta = CARPETA_DATOS / "surtido.parquet"
+    if carpeta_destino is not None:
+        ruta = Path(carpeta_destino) / ruta.name
+
+    df.to_parquet(
+        ruta,
+        index=False,
+        compression="snappy"
+    )
+
+    print(f"Archivo generado: {ruta}")
+
+    # ======================================
+    # SUBIR A GOOGLE CLOUD STORAGE
+    # ======================================
+
+    if publicar:
+        subir_a_storage(
+            ruta_local=ruta,
+            ruta_gcs="surtido/surtido.parquet",
+            publicar=True
+        )
+
+    print("Surtido actualizado correctamente.")
+    return ruta
+
+# ==========================================
+# NPS - EXTRACCIÓN Y ALMACENAMIENTO
+# ==========================================
+
+def generar_nps(publicar=False, carpeta_destino=None):
+    """
+    Origen:
+        sod-mx-bi-sandbox.panel_tiendas.nps
+
+    Destino GCS:
+        nps/nps.parquet
+
+    Conserva el detalle original para
+    calcular promedios dinámicos con DuckDB.
+    """
+
+    print("Iniciando actualización de NPS...")
+
+    client = conectar_bigquery()
+
+    # ======================================
+    # CONSULTA BIGQUERY
+    # ======================================
+
+    query = f"""
+        SELECT
+            country,
+            Marca,
+            fecha_respuesta,
+            nps,
+            sentiment,
+            categoria,
+            Tipo_Encuesta,
+            Canal_venta,
+            Punto_contacto,
+            tienda,
+            e_sdm_unit,
+            a_surveyid
+
+        FROM `{PROYECTO}.{DATASET}.nps`
+    """
+
+    print("Ejecutando consulta en BigQuery...")
+
+    df = client.query(query).to_dataframe(
+        create_bqstorage_client=False
+    )
+
+    # ======================================
+    # VALIDAR CAMPO NUMÉRICO
+    # ======================================
+
+    df["nps"] = pd.to_numeric(
+        df["nps"],
+        errors="raise"
+    )
+
+    # ======================================
+    # VALIDAR RESULTADOS
+    # ======================================
+
+    print(f"Registros descargados: {len(df):,}")
+
+    print(
+        f"NPS promedio general: "
+        f"{df['nps'].mean():,.2f}"
+    )
+
+    print(
+        f"Encuestas con NPS válido: "
+        f"{df['nps'].notna().sum():,}"
+    )
+
+    # ======================================
+    # GENERAR ARCHIVO PARQUET
+    # ======================================
+
+    ruta = CARPETA_DATOS / "nps.parquet"
+    if carpeta_destino is not None:
+        ruta = Path(carpeta_destino) / ruta.name
+
+    df.to_parquet(
+        ruta,
+        index=False,
+        compression="snappy"
+    )
+
+    print(f"Archivo generado: {ruta}")
+
+    # ======================================
+    # SUBIR A GOOGLE CLOUD STORAGE
+    # ======================================
+
+    if publicar:
+        subir_a_storage(
+            ruta_local=ruta,
+            ruta_gcs="nps/nps.parquet",
+            publicar=True
+        )
+
+    print("NPS actualizado correctamente.")
+    return ruta
+
+# ==========================================
+# NPS - GENERACIÓN DE INDICADORES AGREGADOS
+# ==========================================
+
+def generar_indicadores_nps(publicar=False, carpeta_destino=None):
+    """
+    Origen:
+        sod-mx-bi-sandbox.panel_tiendas.nps
+
+    Destino GCS:
+        nps/nps_indicadores.parquet
+
+    Uso:
+        - NPS promedio por tienda
+        - NPS promedio por familia
+        - NPS promedio por punto de contacto
+        - Distribución de sentimiento
+
+    Conserva las dimensiones necesarias
+    para aplicar filtros combinados.
+    """
+
+    print("Iniciando generación de indicadores NPS...")
+
+    client = conectar_bigquery()
+
+    # ======================================
+    # CONSULTA AGREGADA EN BIGQUERY
+    # ======================================
+
+    query = f"""
+        SELECT
+            fecha_respuesta,
+            categoria,
+            tienda,
+            Punto_contacto,
+            sentiment,
+
+            SUM(nps) AS suma_nps,
+
+            COUNT(nps) AS respuestas_nps,
+
+            COUNT(*) AS total_encuestas
+
+        FROM `{PROYECTO}.{DATASET}.nps`
+
+        GROUP BY
+            fecha_respuesta,
+            categoria,
+            tienda,
+            Punto_contacto,
+            sentiment
+    """
+
+    print("Ejecutando agrupación NPS en BigQuery...")
+
+    df = client.query(query).to_dataframe(
+        create_bqstorage_client=False
+    )
+
+    # ======================================
+    # VALIDAR CAMPOS NUMÉRICOS
+    # ======================================
+
+    campos_numericos = [
+        "suma_nps",
+        "respuestas_nps",
+        "total_encuestas"
+    ]
+
+    for campo in campos_numericos:
+
+        df[campo] = pd.to_numeric(
+            df[campo],
+            errors="raise"
+        )
+
+    # ======================================
+    # VALIDAR RESULTADOS
+    # ======================================
+
+    total_registros = df["total_encuestas"].sum()
+
+    total_respuestas = df["respuestas_nps"].sum()
+
+    suma_nps = df["suma_nps"].sum()
+
+    nps_promedio = (
+        suma_nps / total_respuestas
+        if total_respuestas > 0
+        else 0
+    )
+
+    print(f"Registros agregados: {len(df):,}")
+
+    print(f"Encuestas originales: {total_registros:,.0f}")
+
+    print(f"Respuestas NPS válidas: {total_respuestas:,.0f}")
+
+    print(f"NPS promedio general: {nps_promedio:,.2f}")
+
+    # ======================================
+    # GENERAR PARQUET
+    # ======================================
+
+    ruta = CARPETA_DATOS / "nps_indicadores.parquet"
+    if carpeta_destino is not None:
+        ruta = Path(carpeta_destino) / ruta.name
+
+    df.to_parquet(
+        ruta,
+        index=False,
+        compression="snappy"
+    )
+
+    print(f"Archivo generado: {ruta}")
+
+    # ======================================
+    # SUBIR A GOOGLE CLOUD STORAGE
+    # ======================================
+
+    if publicar:
+        subir_a_storage(
+            ruta_local=ruta,
+            ruta_gcs="nps/nps_indicadores.parquet",
+            publicar=True
+        )
+
+    print("Indicadores NPS actualizados correctamente.")
+    return ruta
+

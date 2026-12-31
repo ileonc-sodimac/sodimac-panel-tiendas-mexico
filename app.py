@@ -6,7 +6,12 @@ import duckdb
 from lectura_datos import (
     cargar_medios_pago,
     obtener_parquets_periodos,
-    consultar_parquet_comercial
+    consultar_parquet_comercial,
+    cargar_devoluciones,
+    cargar_inventario,
+    cargar_trafico,
+    cargar_surtido,
+    obtener_parquet_nps_local
 )
 
 st.set_page_config(
@@ -370,6 +375,264 @@ def obtener_medios_pago():
     return cargar_medios_pago()
 
 # ==========================================
+# CARGA DE DATOS DE DEVOLUCIONES
+# ==========================================
+
+@st.cache_data(ttl=3600)
+def obtener_datos_devoluciones():
+    return cargar_devoluciones()
+
+# ==========================================
+# CARGA DE DATOS DE INVENTARIO
+# ==========================================
+
+@st.cache_data(ttl=3600)
+def obtener_datos_inventario():
+
+    return cargar_inventario()
+
+# ==========================================
+# CARGA DE DATOS DE TRÁFICO
+# ==========================================
+
+@st.cache_data(ttl=3600)
+def obtener_datos_trafico():
+    return cargar_trafico()
+
+
+# ==========================================
+# CARGA DE DATOS DE SURTIDO
+# ==========================================
+
+@st.cache_data(ttl=3600)
+def obtener_datos_surtido():
+    return cargar_surtido()
+
+# ==========================================
+# NPS - CONSULTAS DUCKDB
+# ==========================================
+
+@st.cache_data(ttl=3600)
+def consultar_nps_duckdb(
+    ruta_parquet,
+    version_archivo,
+    filtros
+):
+
+    condiciones = []
+    parametros = []
+
+    campos_permitidos = {
+        "fecha_respuesta",
+        "categoria",
+        "tienda",
+        "Punto_contacto"
+    }
+
+    for campo, valores in filtros:
+
+        if campo not in campos_permitidos:
+            raise ValueError(
+                f"Campo NPS no permitido: {campo}"
+            )
+
+        if valores:
+
+            marcadores = ", ".join(
+                ["?"] * len(valores)
+            )
+
+            condiciones.append(
+                f'"{campo}" IN ({marcadores})'
+            )
+
+            parametros.extend(valores)
+
+    where_sql = (
+        "WHERE " + " AND ".join(condiciones)
+        if condiciones
+        else ""
+    )
+
+    conexion = duckdb.connect()
+
+    try:
+
+        consultas = {
+            "tienda": f"""
+                SELECT
+                    tienda,
+                    AVG(nps) AS nps_promedio
+                FROM read_parquet(?)
+                {where_sql}
+                GROUP BY tienda
+                HAVING tienda IS NOT NULL
+                ORDER BY nps_promedio ASC
+            """,
+
+            "familia": f"""
+                SELECT
+                    categoria,
+                    AVG(nps) AS nps_promedio
+                FROM read_parquet(?)
+                {where_sql}
+                GROUP BY categoria
+                HAVING categoria IS NOT NULL
+                ORDER BY nps_promedio ASC
+            """,
+
+            "contacto": f"""
+                SELECT
+                    Punto_contacto,
+                    AVG(nps) AS nps_promedio
+                FROM read_parquet(?)
+                {where_sql}
+                GROUP BY Punto_contacto
+                HAVING Punto_contacto IS NOT NULL
+                ORDER BY nps_promedio ASC
+            """,
+
+            "sentiment": f"""
+                SELECT
+                    sentiment,
+                    COUNT(*) AS encuestas
+                FROM read_parquet(?)
+                {where_sql}
+                GROUP BY sentiment
+                HAVING sentiment IS NOT NULL
+                ORDER BY encuestas DESC
+            """
+        }
+
+        resultados = {}
+
+        for nombre, consulta in consultas.items():
+
+            resultados[nombre] = conexion.execute(
+                consulta,
+                [ruta_parquet] + parametros
+            ).df()
+
+        return resultados
+
+    finally:
+
+        conexion.close()
+
+# ==========================================
+# NPS - OPCIONES DE FILTROS
+# ==========================================
+
+@st.cache_data(ttl=3600)
+def obtener_opciones_nps(
+    ruta_parquet,
+    version_archivo
+):
+
+    conexion = duckdb.connect()
+
+    try:
+
+        consulta = """
+            SELECT DISTINCT
+                fecha_respuesta,
+                categoria,
+                tienda,
+                Punto_contacto
+            FROM read_parquet(?)
+        """
+
+        return conexion.execute(
+            consulta,
+            [ruta_parquet]
+        ).df()
+
+    finally:
+
+        conexion.close()
+
+# ==========================================
+# NPS - EVOLUCIÓN MENSUAL CON DUCKDB
+# ==========================================
+
+@st.cache_data(ttl=3600)
+def consultar_evolucion_nps_duckdb(
+    ruta_parquet,
+    version_archivo,
+    filtros
+):
+
+    condiciones = []
+    parametros = []
+
+    campos_permitidos = {
+        "fecha_respuesta",
+        "categoria",
+        "tienda",
+        "Punto_contacto"
+    }
+
+    for campo, valores in filtros:
+
+        if campo not in campos_permitidos:
+            raise ValueError(
+                f"Campo NPS no permitido: {campo}"
+            )
+
+        if valores:
+
+            marcadores = ", ".join(
+                ["?"] * len(valores)
+            )
+
+            condiciones.append(
+                f'"{campo}" IN ({marcadores})'
+            )
+
+            parametros.extend(valores)
+
+    where_sql = (
+        "WHERE " + " AND ".join(condiciones)
+        if condiciones
+        else ""
+    )
+
+    # ======================================
+    # CONSULTA MENSUAL
+    # ======================================
+
+    consulta = f"""
+        SELECT
+            fecha_respuesta AS periodo,
+            AVG(nps) AS nps_promedio,
+            COUNT(nps) AS encuestas
+
+        FROM read_parquet(?)
+
+        {where_sql}
+
+        GROUP BY fecha_respuesta
+
+        ORDER BY fecha_respuesta
+    """
+
+    conexion = duckdb.connect()
+
+    try:
+
+        resultado = conexion.execute(
+            consulta,
+            [ruta_parquet] + parametros
+        ).df()
+
+        return resultado
+
+    finally:
+
+        conexion.close()
+
+
+# ==========================================
 # CARGA DE PROMOCIONES, DESCUENTOS Y MARCAS
 # ==========================================
 
@@ -391,11 +654,14 @@ st.write("Dashboard interactivo de indicadores comerciales, financieros y operac
 # FILTROS COMERCIALES
 # ==========================================
 
-tab1, tab2, tab3, tab4 = st.tabs([
+tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
     "📈 Ventas",
     "💰 Finanzas",
     "🔄 Devoluciones",
-    "📦 Inventarios"
+    "📦 Inventarios",
+    "🚶 Tráfico en tiendas",
+    "📊 Surtido",
+    "⭐ NPS"
 ])
 
 with tab1:
@@ -2159,10 +2425,1780 @@ with tab2:
     st.header("Finanzas")
     st.write("Próximamente: indicadores financieros.")
 
+# ==========================================
+# HOJA OPERATIVA - DEVOLUCIONES
+# ==========================================
+
 with tab3:
-    st.header("Devoluciones")
-    st.write("Próximamente: indicadores de devoluciones.")
+
+    st.markdown(
+        "<h2 style='text-align:center;'>Devoluciones</h2>",
+        unsafe_allow_html=True
+    )
+
+    # ======================================
+    # CARGAR DATOS DE DEVOLUCIONES
+    # ======================================
+
+    df_devoluciones = obtener_datos_devoluciones().copy()
+
+    # ======================================
+    # FILTROS DE DEVOLUCIONES
+    # ======================================
+
+    st.markdown(
+        "<h3 style='text-align:center;'>Filtros de devoluciones</h3>",
+        unsafe_allow_html=True
+    )
+
+    FILTROS_DEVOLUCIONES = {
+        "Fecha de devolución": "fecha_devolucion",
+        "Tienda": "nombre_tienda",
+        "Departamento": "departamento",
+        "Familia": "familia",
+        "Motivo de devolución": "motivo_devolucion"
+    }
+
+    selecciones_devoluciones = {}
+
+    columnas_filtros_dev = st.columns(5)
+
+    for indice, (nombre, campo) in enumerate(
+        FILTROS_DEVOLUCIONES.items()
+    ):
+
+        # Aplicar selecciones anteriores para
+        # mostrar únicamente opciones relacionadas
+
+        df_opciones_dev = df_devoluciones.copy()
+
+        for campo_anterior, valores in selecciones_devoluciones.items():
+
+            if valores:
+
+                df_opciones_dev = df_opciones_dev[
+                    df_opciones_dev[campo_anterior].isin(valores)
+                ]
+
+        opciones = sorted(
+            df_opciones_dev[campo].dropna().unique().tolist()
+        )
+
+        with columnas_filtros_dev[indice % 5]:
+
+            st.markdown(
+                f"<div style='text-align:center; font-weight:600;'>"
+                f"{nombre}</div>",
+                unsafe_allow_html=True
+            )
+
+            seleccion = st.multiselect(
+                label=nombre,
+                options=opciones,
+                default=[],
+                key=f"filtro_devoluciones_{campo}",
+                label_visibility="collapsed"
+            )
+
+        selecciones_devoluciones[campo] = seleccion
+
+    # ======================================
+    # APLICAR FILTROS
+    # ======================================
+
+    df_devoluciones_filtrado = df_devoluciones.copy()
+
+    for campo, valores in selecciones_devoluciones.items():
+
+        if valores:
+
+            df_devoluciones_filtrado = df_devoluciones_filtrado[
+                df_devoluciones_filtrado[campo].isin(valores)
+            ]
+
+    # ======================================
+    # VALIDAR CAMPOS NUMÉRICOS
+    # ======================================
+
+    df_devoluciones_filtrado["piezas"] = pd.to_numeric(
+        df_devoluciones_filtrado["piezas"],
+        errors="coerce"
+    ).fillna(0)
+
+    df_devoluciones_filtrado["venta"] = pd.to_numeric(
+        df_devoluciones_filtrado["venta"],
+        errors="coerce"
+    ).fillna(0)
+
+    # ======================================
+    # AGRUPACIONES PARA GRÁFICAS
+    # ======================================
+
+    # Piezas por tienda
+
+    piezas_tienda = (
+        df_devoluciones_filtrado
+        .groupby(
+            "nombre_tienda",
+            dropna=False,
+            as_index=False
+        )["piezas"]
+        .sum()
+        .sort_values("piezas", ascending=True)
+    )
+
+    # Piezas por motivo de devolución
+
+    piezas_motivo = (
+        df_devoluciones_filtrado
+        .groupby(
+            "motivo_devolucion",
+            dropna=False,
+            as_index=False
+        )["piezas"]
+        .sum()
+        .sort_values("piezas", ascending=True)
+    )
+
+    # Venta por tienda
+
+    venta_tienda = (
+        df_devoluciones_filtrado
+        .groupby(
+            "nombre_tienda",
+            dropna=False,
+            as_index=False
+        )["venta"]
+        .sum()
+        .sort_values("venta", ascending=True)
+    )
+
+    # Venta por motivo de devolución
+
+    venta_motivo = (
+        df_devoluciones_filtrado
+        .groupby(
+            "motivo_devolucion",
+            dropna=False,
+            as_index=False
+        )["venta"]
+        .sum()
+        .sort_values("venta", ascending=True)
+    )
+
+    # ======================================
+    # REEMPLAZAR VALORES NULOS
+    # ======================================
+
+    piezas_tienda["nombre_tienda"] = (
+        piezas_tienda["nombre_tienda"]
+        .fillna("Sin tienda registrada")
+    )
+
+    piezas_motivo["motivo_devolucion"] = (
+        piezas_motivo["motivo_devolucion"]
+        .fillna("Sin motivo registrado")
+    )
+
+    venta_tienda["nombre_tienda"] = (
+        venta_tienda["nombre_tienda"]
+        .fillna("Sin tienda registrada")
+    )
+
+    venta_motivo["motivo_devolucion"] = (
+        venta_motivo["motivo_devolucion"]
+        .fillna("Sin motivo registrado")
+    )
+
+    # ======================================
+    # PRIMERA FILA DE GRÁFICAS
+    # ======================================
+
+    col_piezas_tienda, col_piezas_motivo = st.columns(2)
+
+    # ======================================
+    # GRÁFICA 1 - PIEZAS POR TIENDA
+    # ======================================
+
+    with col_piezas_tienda:
+
+        st.markdown(
+            "<h3 style='text-align:center;'>Piezas devueltas por tienda</h3>",
+            unsafe_allow_html=True
+        )
+
+        fig_piezas_tienda = px.bar(
+            piezas_tienda,
+            x="piezas",
+            y="nombre_tienda",
+            orientation="h",
+            text="piezas",
+            labels={
+                "nombre_tienda": "Tienda",
+                "piezas": "Piezas devueltas"
+            }
+        )
+
+        fig_piezas_tienda.update_traces(
+            marker_color="#355371",
+            texttemplate="%{text:,.0f}",
+            textposition="outside"
+        )
+
+        fig_piezas_tienda.update_layout(
+            height=max(450, len(piezas_tienda) * 35),
+            showlegend=False,
+            yaxis=dict(
+                categoryorder="array",
+                categoryarray=piezas_tienda[
+                    "nombre_tienda"
+                ].tolist()[::-1]
+            ),
+            margin=dict(l=150, r=100, t=30, b=40)
+        )
+
+        st.plotly_chart(
+            fig_piezas_tienda,
+            use_container_width=True
+        )
+
+    # ======================================
+    # GRÁFICA 2 - PIEZAS POR MOTIVO
+    # ======================================
+
+    with col_piezas_motivo:
+
+        st.markdown(
+            "<h3 style='text-align:center;'>Piezas devueltas por motivo</h3>",
+            unsafe_allow_html=True
+        )
+
+        fig_piezas_motivo = px.bar(
+            piezas_motivo,
+            x="piezas",
+            y="motivo_devolucion",
+            orientation="h",
+            text="piezas",
+            labels={
+                "motivo_devolucion": "Motivo de devolución",
+                "piezas": "Piezas devueltas"
+            }
+        )
+
+        fig_piezas_motivo.update_traces(
+            marker_color="#355371",
+            texttemplate="%{text:,.0f}",
+            textposition="outside"
+        )
+
+        fig_piezas_motivo.update_layout(
+            height=max(450, len(piezas_motivo) * 35),
+            showlegend=False,
+            yaxis=dict(
+                categoryorder="array",
+                categoryarray=piezas_motivo[
+                    "motivo_devolucion"
+                ].tolist()[::-1]
+            ),
+            margin=dict(l=180, r=100, t=30, b=40)
+        )
+
+        st.plotly_chart(
+            fig_piezas_motivo,
+            use_container_width=True
+        )
+
+    # ======================================
+    # SEGUNDA FILA DE GRÁFICAS
+    # ======================================
+
+    col_venta_tienda, col_venta_motivo = st.columns(2)
+
+    # ======================================
+    # GRÁFICA 3 - VENTA DEVUELTA POR TIENDA
+    # ======================================
+
+    with col_venta_tienda:
+
+        st.markdown(
+            "<h3 style='text-align:center;'>Venta devuelta por tienda</h3>",
+            unsafe_allow_html=True
+        )
+
+        fig_venta_tienda = px.bar(
+            venta_tienda,
+            x="venta",
+            y="nombre_tienda",
+            orientation="h",
+            text="venta",
+            labels={
+                "nombre_tienda": "Tienda",
+                "venta": "Venta devuelta (MXN)"
+            }
+        )
+
+        fig_venta_tienda.update_traces(
+            marker_color="#355371",
+            texttemplate="$%{text:,.0f}",
+            textposition="outside"
+        )
+
+        fig_venta_tienda.update_layout(
+            height=max(450, len(venta_tienda) * 35),
+            showlegend=False,
+            yaxis=dict(
+                categoryorder="array",
+                categoryarray=venta_tienda[
+                    "nombre_tienda"
+                ].tolist()[::-1]
+            ),
+            margin=dict(l=150, r=100, t=30, b=40)
+        )
+
+        st.plotly_chart(
+            fig_venta_tienda,
+            use_container_width=True
+        )
+
+    # ======================================
+    # GRÁFICA 4 - VENTA DEVUELTA POR MOTIVO
+    # ======================================
+
+    with col_venta_motivo:
+
+        st.markdown(
+            "<h3 style='text-align:center;'>Venta devuelta por motivo</h3>",
+            unsafe_allow_html=True
+        )
+
+        fig_venta_motivo = px.bar(
+            venta_motivo,
+            x="venta",
+            y="motivo_devolucion",
+            orientation="h",
+            text="venta",
+            labels={
+                "motivo_devolucion": "Motivo de devolución",
+                "venta": "Venta devuelta (MXN)"
+            }
+        )
+
+        fig_venta_motivo.update_traces(
+            marker_color="#355371",
+            texttemplate="$%{text:,.0f}",
+            textposition="outside"
+        )
+
+        fig_venta_motivo.update_layout(
+            height=max(450, len(venta_motivo) * 35),
+            showlegend=False,
+            yaxis=dict(
+                categoryorder="array",
+                categoryarray=venta_motivo[
+                    "motivo_devolucion"
+                ].tolist()[::-1]
+            ),
+            margin=dict(l=180, r=100, t=30, b=40)
+        )
+
+        st.plotly_chart(
+            fig_venta_motivo,
+            use_container_width=True
+        )
+
+# ==========================================
+# HOJA KPIS OPERATIVOS - INVENTARIOS
+# ==========================================
 
 with tab4:
-    st.header("Inventarios")
-    st.write("Próximamente: indicadores de inventarios.")
+
+    st.markdown(
+        "<h2 style='text-align:center;'>Inventarios</h2>",
+        unsafe_allow_html=True
+    )
+
+    # ======================================
+    # CARGAR INVENTARIO
+    # ======================================
+
+    df_inventario = obtener_datos_inventario().copy()
+
+    # Convertir fecha a tipo fecha
+    df_inventario["FECHA_SNAPSHOT"] = pd.to_datetime(
+        df_inventario["FECHA_SNAPSHOT"],
+        errors="coerce"
+    )
+
+    # ======================================
+    # FILTROS DE INVENTARIO
+    # ======================================
+
+    st.markdown(
+        "<h3 style='text-align:center;'>Filtros de inventario</h3>",
+        unsafe_allow_html=True
+    )
+
+    FILTROS_INVENTARIO = {
+        "Fecha": "FECHA_SNAPSHOT",
+        "Tienda": "nombre_tienda",
+        "Familia": "hier_family_name",
+        "Subfamilia": "hier_subfamily_name",
+        "Tipo de inventario": "inventory_type_desc"
+    }
+
+    selecciones_inventario = {}
+
+    columnas_filtros_inv = st.columns(5)
+
+    for indice, (nombre, campo) in enumerate(
+        FILTROS_INVENTARIO.items()
+    ):
+
+        # Aplicar selecciones anteriores
+        # para mostrar opciones relacionadas
+
+        df_opciones_inv = df_inventario.copy()
+
+        for campo_anterior, valores in selecciones_inventario.items():
+
+            if valores:
+
+                df_opciones_inv = df_opciones_inv[
+                    df_opciones_inv[campo_anterior].isin(valores)
+                ]
+
+        opciones = sorted(
+            df_opciones_inv[campo].dropna().unique().tolist()
+        )
+
+        with columnas_filtros_inv[indice]:
+
+            st.markdown(
+                f"<div style='text-align:center; font-weight:600;'>"
+                f"{nombre}</div>",
+                unsafe_allow_html=True
+            )
+
+            seleccion = st.multiselect(
+                label=nombre,
+                options=opciones,
+                default=[],
+                key=f"filtro_inventario_{campo}",
+                label_visibility="collapsed",
+                format_func=(
+                    (lambda valor: valor.strftime("%Y-%m-%d"))
+                    if campo == "FECHA_SNAPSHOT"
+                    else str
+                )
+            )
+
+        selecciones_inventario[campo] = seleccion
+
+    # ======================================
+    # NOTA INFORMATIVA DE INVENTARIO
+    # ======================================
+
+    st.caption("Cifras correspondientes al inventario más reciente")
+    # ======================================
+    # APLICAR FILTROS
+    # ======================================
+
+    df_inventario_filtrado = df_inventario.copy()
+
+    for campo, valores in selecciones_inventario.items():
+
+        if valores:
+
+            df_inventario_filtrado = df_inventario_filtrado[
+                df_inventario_filtrado[campo].isin(valores)
+            ]
+
+    # ======================================
+    # CONVERTIR CAMPOS NUMÉRICOS
+    # ======================================
+
+    campos_numericos = [
+        "ON_HAND_COST_AMT",
+        "TO_IN_TRANSIT_COST_AMT",
+        "ON_HAND_QTY",
+        "TO_IN_TRANSIT_QTY"
+    ]
+
+    for campo in campos_numericos:
+
+        df_inventario_filtrado[campo] = pd.to_numeric(
+            df_inventario_filtrado[campo],
+            errors="coerce"
+        ).fillna(0)
+
+    # ======================================
+    # CALCULAR INDICADORES
+    # ======================================
+
+    inventario_fisico_valor = (
+        df_inventario_filtrado["ON_HAND_COST_AMT"].sum()
+    )
+
+    inventario_transito_valor = (
+        df_inventario_filtrado["TO_IN_TRANSIT_COST_AMT"].sum()
+    )
+
+    inventario_fisico_unidades = (
+        df_inventario_filtrado["ON_HAND_QTY"].sum()
+    )
+
+    inventario_transito_unidades = (
+        df_inventario_filtrado["TO_IN_TRANSIT_QTY"].sum()
+    )
+
+    # ======================================
+    # TARJETAS DE INDICADORES
+    # ======================================
+
+    st.markdown(
+        "<h3 style='text-align:center;'>Indicadores de inventario</h3>",
+        unsafe_allow_html=True
+    )
+
+    col_inv1, col_inv2, col_inv3, col_inv4 = st.columns(4)
+
+    with col_inv1:
+
+        st.metric(
+            label="Inventario físico ($)",
+            value=f"${inventario_fisico_valor:,.0f}"
+        )
+
+    with col_inv2:
+
+        st.metric(
+            label="Inventario en tránsito ($)",
+            value=f"${inventario_transito_valor:,.0f}"
+        )
+
+    with col_inv3:
+
+        st.metric(
+            label="Inventario físico (unidades)",
+            value=f"{inventario_fisico_unidades:,.0f}"
+        )
+
+    with col_inv4:
+
+        st.metric(
+            label="Inventario en tránsito (unidades)",
+            value=f"{inventario_transito_unidades:,.0f}"
+        )
+
+    # ======================================
+    # GRÁFICAS DE INVENTARIO POR TIENDA
+    # ======================================
+
+    st.markdown(
+        "<h3 style='text-align:center;'>Inventario valorizado por tienda</h3>",
+        unsafe_allow_html=True
+    )
+
+    col_onhand, col_transit = st.columns(2)
+
+    # ======================================
+    # GRÁFICA 1 - INVENTARIO ON HAND
+    # ======================================
+
+    inventario_onhand_tienda = (
+        df_inventario_filtrado
+        .groupby(
+            "nombre_tienda",
+            as_index=False
+        )["ON_HAND_COST_AMT"]
+        .sum()
+        .sort_values(
+            "ON_HAND_COST_AMT",
+            ascending=False
+        )
+    )
+
+    with col_onhand:
+
+        st.markdown(
+            "<h4 style='text-align:center;'>Inventario físico ON HAND</h4>",
+            unsafe_allow_html=True
+        )
+
+        fig_onhand = px.bar(
+            inventario_onhand_tienda,
+            x="ON_HAND_COST_AMT",
+            y="nombre_tienda",
+            orientation="h",
+            text="ON_HAND_COST_AMT",
+            labels={
+                "nombre_tienda": "Tienda",
+                "ON_HAND_COST_AMT": "Inventario valorizado (MXN)"
+            }
+        )
+
+        fig_onhand.update_traces(
+            marker_color="#355371",
+            texttemplate="$%{text:,.0f}",
+            textposition="outside"
+        )
+
+        fig_onhand.update_layout(
+            height=max(
+                450,
+                len(inventario_onhand_tienda) * 35
+            ),
+            showlegend=False,
+            yaxis=dict(
+                categoryorder="array",
+                categoryarray=inventario_onhand_tienda[
+                    "nombre_tienda"
+                ].tolist()[::-1]
+            ),
+            margin=dict(
+                l=150,
+                r=100,
+                t=30,
+                b=40
+            ),
+            xaxis=dict(
+                title="Inventario valorizado (MXN)"
+            )
+        )
+
+        st.plotly_chart(
+            fig_onhand,
+            use_container_width=True
+        )
+
+    # ======================================
+    # GRÁFICA 2 - INVENTARIO IN TRANSIT
+    # ======================================
+
+    inventario_transit_tienda = (
+        df_inventario_filtrado
+        .groupby(
+            "nombre_tienda",
+            as_index=False
+        )["TO_IN_TRANSIT_COST_AMT"]
+        .sum()
+        .sort_values(
+            "TO_IN_TRANSIT_COST_AMT",
+            ascending=False
+        )
+    )
+
+    with col_transit:
+
+        st.markdown(
+            "<h4 style='text-align:center;'>Inventario en tránsito IN TRANSIT</h4>",
+            unsafe_allow_html=True
+        )
+
+        fig_transit = px.bar(
+            inventario_transit_tienda,
+            x="TO_IN_TRANSIT_COST_AMT",
+            y="nombre_tienda",
+            orientation="h",
+            text="TO_IN_TRANSIT_COST_AMT",
+            labels={
+                "nombre_tienda": "Tienda",
+                "TO_IN_TRANSIT_COST_AMT": "Inventario en tránsito (MXN)"
+            }
+        )
+
+        fig_transit.update_traces(
+            marker_color="#355371",
+            texttemplate="$%{text:,.0f}",
+            textposition="outside"
+        )
+
+        fig_transit.update_layout(
+            height=max(
+                450,
+                len(inventario_transit_tienda) * 35
+            ),
+            showlegend=False,
+            yaxis=dict(
+                categoryorder="array",
+                categoryarray=inventario_transit_tienda[
+                    "nombre_tienda"
+                ].tolist()[::-1]
+            ),
+            margin=dict(
+                l=150,
+                r=100,
+                t=30,
+                b=40
+            ),
+            xaxis=dict(
+                title="Inventario en tránsito (MXN)"
+            )
+        )
+
+        st.plotly_chart(
+            fig_transit,
+            use_container_width=True
+        )
+
+# ==========================================
+# HOJA KPIS OPERATIVOS - TRÁFICO EN TIENDAS
+# ==========================================
+
+with tab5:
+
+    st.markdown(
+        "<h2 style='text-align:center;'>Tráfico en tiendas</h2>",
+        unsafe_allow_html=True
+    )
+
+    # ======================================
+    # CARGAR DATOS DE TRÁFICO
+    # ======================================
+
+    df_trafico = obtener_datos_trafico().copy()
+
+    # ======================================
+    # VALIDAR CAMPOS NUMÉRICOS
+    # ======================================
+
+    df_trafico["Entradas"] = pd.to_numeric(
+        df_trafico["Entradas"],
+        errors="coerce"
+    ).fillna(0)
+
+    df_trafico["Factor"] = pd.to_numeric(
+        df_trafico["Factor"],
+        errors="coerce"
+    ).fillna(0)
+
+    df_trafico["Anio"] = pd.to_numeric(
+        df_trafico["Anio"],
+        errors="coerce"
+    )
+
+    # ======================================
+    # PREPARAR PERIODOS AÑO-MES
+    # ======================================
+
+    orden_meses = [
+        "Enero",
+        "Febrero",
+        "Marzo",
+        "Abril",
+        "Mayo",
+        "Junio",
+        "Julio",
+        "Agosto",
+        "Septiembre",
+        "Octubre",
+        "Noviembre",
+        "Diciembre"
+    ]
+
+    df_trafico["Mes"] = (
+        df_trafico["Mes"]
+        .astype(str)
+        .str.strip()
+        .str.capitalize()
+    )
+
+    # Mantener únicamente registros con año válido
+
+    df_trafico = df_trafico.dropna(
+        subset=["Anio"]
+    ).copy()
+
+    df_trafico["Anio"] = df_trafico["Anio"].astype(int)
+
+    # Crear etiqueta Año-Mes
+
+    df_trafico["Periodo"] = (
+        df_trafico["Mes"]
+        + " "
+        + df_trafico["Anio"].astype(str)
+    )
+
+    # ======================================
+    # ORDEN CRONOLÓGICO DE PERIODOS
+    # ======================================
+
+    anios_disponibles = sorted(
+        df_trafico["Anio"].unique().tolist()
+    )
+
+    periodos_ordenados = [
+        f"{mes} {anio}"
+        for anio in anios_disponibles
+        for mes in orden_meses
+        if (
+            (df_trafico["Anio"] == anio)
+            & (df_trafico["Mes"] == mes)
+        ).any()
+    ]
+
+    # ======================================
+    # TABLA DINÁMICA - ENTRADAS
+    # ======================================
+
+    tabla_entradas = pd.pivot_table(
+        df_trafico,
+        index="Nombre_Tienda",
+        columns="Periodo",
+        values="Entradas",
+        aggfunc="sum",
+        fill_value=0
+    )
+
+    tabla_entradas = tabla_entradas.reindex(
+        columns=periodos_ordenados
+    )
+
+    # ======================================
+    # TABLA DINÁMICA - FACTOR
+    # ======================================
+
+    tabla_factor = pd.pivot_table(
+        df_trafico,
+        index="Nombre_Tienda",
+        columns="Periodo",
+        values="Factor",
+        aggfunc="sum",
+        fill_value=0
+    )
+
+    tabla_factor = tabla_factor.reindex(
+        columns=periodos_ordenados
+    )
+
+    # ======================================
+    # MAPAS DE CALOR
+    # ======================================
+
+    col_entradas, col_factor = st.columns(2)
+
+    # ======================================
+    # MAPA DE CALOR - ENTRADAS
+    # ======================================
+
+    with col_entradas:
+
+        st.markdown(
+            "<h3 style='text-align:center;'>Entradas por tienda y mes</h3>",
+            unsafe_allow_html=True
+        )
+
+        tabla_entradas_estilo = (
+            tabla_entradas.style
+            .background_gradient(
+                cmap="RdYlGn",
+                axis=None
+            )
+            .format("{:,.0f}")
+        )
+
+        st.dataframe(
+            tabla_entradas_estilo,
+            use_container_width=True,
+            height=600
+        )
+
+    # ======================================
+    # MAPA DE CALOR - FACTOR
+    # ======================================
+
+    with col_factor:
+
+        st.markdown(
+            "<h3 style='text-align:center;'>Factor por tienda y mes</h3>",
+            unsafe_allow_html=True
+        )
+
+        tabla_factor_estilo = (
+            tabla_factor.style
+            .background_gradient(
+                cmap="RdYlGn",
+                axis=None
+            )
+            .format("{:,.2f}")
+        )
+
+        st.dataframe(
+            tabla_factor_estilo,
+            use_container_width=True,
+            height=600
+        )
+
+# ==========================================
+# HOJA OPERATIVA - SURTIDO
+# ==========================================
+
+with tab6:
+
+    st.markdown(
+        "<h2 style='text-align:center;'>Surtido</h2>",
+        unsafe_allow_html=True
+    )
+
+    # ======================================
+    # CARGAR DATOS DE SURTIDO
+    # ======================================
+
+    df_surtido = obtener_datos_surtido().copy()
+
+    df_surtido["FECHA_SNAPSHOT"] = pd.to_datetime(
+        df_surtido["FECHA_SNAPSHOT"],
+        errors="coerce"
+    )
+
+    df_surtido["total_skus"] = pd.to_numeric(
+        df_surtido["total_skus"],
+        errors="coerce"
+    ).fillna(0)
+
+    # ======================================
+    # FILTROS GENERALES DE SURTIDO
+    # ======================================
+
+    st.markdown(
+        "<h3 style='text-align:center;'>Filtros de surtido</h3>",
+        unsafe_allow_html=True
+    )
+
+    FILTROS_SURTIDO = {
+        "Tienda": "TIENDA",
+        "Departamento": "DEPARTAMENTO",
+        "Familia": "FAMILIA",
+        "Subfamilia": "SUB_FAMILIA"
+    }
+
+    selecciones_surtido = {}
+
+    columnas_filtros_surtido = st.columns(4)
+
+    for indice, (nombre, campo) in enumerate(
+        FILTROS_SURTIDO.items()
+    ):
+
+        df_opciones_surtido = df_surtido.copy()
+
+        for campo_anterior, valores in selecciones_surtido.items():
+
+            if valores:
+
+                df_opciones_surtido = df_opciones_surtido[
+                    df_opciones_surtido[campo_anterior].isin(valores)
+                ]
+
+        opciones = sorted(
+            df_opciones_surtido[campo].dropna().unique().tolist()
+        )
+
+        with columnas_filtros_surtido[indice]:
+
+            st.markdown(
+                f"<div style='text-align:center; font-weight:600;'>"
+                f"{nombre}</div>",
+                unsafe_allow_html=True
+            )
+
+            seleccion = st.multiselect(
+                label=nombre,
+                options=opciones,
+                default=[],
+                key=f"filtro_surtido_{campo}",
+                label_visibility="collapsed"
+            )
+
+        selecciones_surtido[campo] = seleccion
+
+    # ======================================
+    # APLICAR FILTROS GENERALES
+    # ======================================
+
+    df_surtido_filtrado = df_surtido.copy()
+
+    for campo, valores in selecciones_surtido.items():
+
+        if valores:
+
+            df_surtido_filtrado = df_surtido_filtrado[
+                df_surtido_filtrado[campo].isin(valores)
+            ]
+
+    # ======================================
+    # CLASIFICACIÓN DE SURTIDO
+    # ======================================
+
+    def clasificar_surtido(valor):
+
+        valor = str(valor).strip().lower()
+
+        if valor in [
+            "nuevo",
+            "surtido nuevo",
+            "1",
+            "si",
+            "sí",
+            "true"
+        ]:
+            return "Surtido nuevo"
+
+        if valor in [
+            "existente",
+            "surtido existente",
+            "0",
+            "no",
+            "false"
+        ]:
+            return "Surtido existente"
+
+        return "Sin clasificación"
+
+    df_surtido_filtrado["tipo_surtido"] = (
+        df_surtido_filtrado["surtido_nuevo"]
+        .apply(clasificar_surtido)
+    )
+
+    # ======================================
+    # IDENTIFICAR SNAPSHOTS DISPONIBLES
+    # ======================================
+
+    snapshots_disponibles = sorted(
+        df_surtido_filtrado["FECHA_SNAPSHOT"]
+        .dropna()
+        .unique()
+        .tolist()
+    )
+
+    # ======================================
+    # DISTRIBUCIÓN PRINCIPAL
+    # ======================================
+
+    col_ranking_surtido, col_participacion_surtido = st.columns(
+        [1.1, 0.9],
+        gap="large"
+    )
+
+    # ======================================
+    # GRÁFICA 1 - RANKING DE SKU POR TIENDA
+    # ======================================
+
+    with col_ranking_surtido:
+
+        st.markdown(
+            "<h3 style='text-align:center;'>Ranking de SKU por tienda</h3>",
+            unsafe_allow_html=True
+        )
+
+        if snapshots_disponibles:
+
+            snapshot_ranking = st.selectbox(
+                "Seleccionar snapshot",
+                options=snapshots_disponibles,
+                index=len(snapshots_disponibles) - 1,
+                format_func=lambda fecha: pd.Timestamp(
+                    fecha
+                ).strftime("%Y-%m-%d"),
+                key="snapshot_ranking_surtido"
+            )
+
+            # ======================================
+            # FILTRAR ÚNICAMENTE EL RANKING
+            # ======================================
+
+            df_ranking_surtido = df_surtido_filtrado[
+                df_surtido_filtrado["FECHA_SNAPSHOT"]
+                == snapshot_ranking
+            ].copy()
+
+            ranking_surtido = (
+                df_ranking_surtido
+                .groupby("TIENDA", as_index=False)["total_skus"]
+                .sum()
+                .sort_values("total_skus", ascending=True)
+            )
+
+            if not ranking_surtido.empty:
+
+                fig_ranking_surtido = px.bar(
+                    ranking_surtido,
+                    x="total_skus",
+                    y="TIENDA",
+                    orientation="h",
+                    text="total_skus",
+                    labels={
+                        "TIENDA": "Tienda",
+                        "total_skus": "Número de SKU"
+                    }
+                )
+
+                fig_ranking_surtido.update_traces(
+                    marker_color="#0072CE",
+                    texttemplate="%{text:,.0f}",
+                    textposition="outside",
+                    cliponaxis=False,
+                    hovertemplate=(
+                        "<b>%{y}</b><br>"
+                        "SKU: %{x:,.0f}"
+                        "<extra></extra>"
+                    )
+                )
+
+                fig_ranking_surtido.update_layout(
+                    height=max(
+                        600,
+                        len(ranking_surtido) * 38
+                    ),
+                    showlegend=False,
+                    font=dict(
+                        family="Poppins, sans-serif",
+                        color="#355371",
+                        size=12
+                    ),
+                    yaxis=dict(
+                        categoryorder="array",
+                        categoryarray=ranking_surtido[
+                            "TIENDA"
+                        ].tolist(),
+                        title=None,
+                        automargin=True
+                    ),
+                    xaxis=dict(
+                        title="Número de SKU",
+                        tickformat=",",
+                        rangemode="tozero"
+                    ),
+                    margin=dict(
+                        l=150,
+                        r=100,
+                        t=30,
+                        b=60
+                    ),
+                    bargap=0.25
+                )
+
+                st.plotly_chart(
+                    fig_ranking_surtido,
+                    use_container_width=True
+                )
+
+            else:
+
+                st.info(
+                    "No hay información disponible para "
+                    "el snapshot seleccionado."
+                )
+
+        else:
+
+            st.info(
+                "No hay snapshots disponibles para "
+                "los filtros seleccionados."
+            )
+
+    # ======================================
+    # GRÁFICAS 2 Y 3 - DONAS POR SNAPSHOT
+    # ======================================
+
+    with col_participacion_surtido:
+
+        st.markdown(
+            "<h3 style='text-align:center;'>Participación de surtido nuevo y existente</h3>",
+            unsafe_allow_html=True
+        )
+
+        # ======================================
+        # AGRUPAR POR SNAPSHOT
+        # ======================================
+
+        participacion_surtido = (
+            df_surtido_filtrado
+            .groupby(
+                ["FECHA_SNAPSHOT", "tipo_surtido"],
+                as_index=False
+            )["total_skus"]
+            .sum()
+        )
+
+        # ======================================
+        # IDENTIFICAR SNAPSHOT POR AÑO
+        # ======================================
+
+        snapshots_donas = sorted(
+            participacion_surtido["FECHA_SNAPSHOT"]
+            .dropna()
+            .unique()
+            .tolist()
+        )
+
+        snapshots_por_anio = {}
+
+        for snapshot in snapshots_donas:
+
+            fecha = pd.Timestamp(snapshot)
+
+            if fecha.year in [2025, 2026]:
+
+                if (
+                    fecha.year not in snapshots_por_anio
+                    or fecha > pd.Timestamp(
+                        snapshots_por_anio[fecha.year]
+                    )
+                ):
+                    snapshots_por_anio[fecha.year] = snapshot
+
+        # ======================================
+        # MOSTRAR DONAS 2025 Y 2026
+        # ======================================
+
+        col_snapshot1, col_snapshot2 = st.columns(
+            2,
+            gap="small"
+        )
+
+        for anio, columna in [
+            (2025, col_snapshot1),
+            (2026, col_snapshot2)
+        ]:
+
+            with columna:
+
+                st.markdown(
+                    f"<h4 style='text-align:center;'>{anio}</h4>",
+                    unsafe_allow_html=True
+                )
+
+                if anio in snapshots_por_anio:
+
+                    snapshot = snapshots_por_anio[anio]
+
+                    fecha_texto = pd.Timestamp(
+                        snapshot
+                    ).strftime("%Y-%m-%d")
+
+                    st.caption(
+                        f"Snapshot: {fecha_texto}"
+                    )
+
+                    datos_snapshot = participacion_surtido[
+                        participacion_surtido["FECHA_SNAPSHOT"]
+                        == snapshot
+                    ].copy()
+
+                    if (
+                        not datos_snapshot.empty
+                        and datos_snapshot["total_skus"].sum() > 0
+                    ):
+
+                        fig_surtido = px.pie(
+                            datos_snapshot,
+                            names="tipo_surtido",
+                            values="total_skus",
+                            hole=0.60,
+                            color="tipo_surtido",
+                            color_discrete_map={
+                                "Surtido nuevo": "#0072CE",
+                                "Surtido existente": "#B8C4CC",
+                                "Sin clasificación": "#808080"
+                            }
+                        )
+
+                        fig_surtido.update_traces(
+                            textinfo="percent",
+                            textposition="inside",
+                            textfont=dict(
+                                family="Poppins, sans-serif",
+                                size=13
+                            ),
+                            hovertemplate=(
+                                "<b>%{label}</b><br>"
+                                "SKU: %{value:,.0f}<br>"
+                                "Participación: %{percent}"
+                                "<extra></extra>"
+                            )
+                        )
+
+                        fig_surtido.update_layout(
+                            height=350,
+                            font=dict(
+                                family="Poppins, sans-serif",
+                                color="#355371",
+                                size=12
+                            ),
+                            showlegend=False,
+                            margin=dict(
+                                l=5,
+                                r=5,
+                                t=20,
+                                b=20
+                            )
+                        )
+
+                        st.plotly_chart(
+                            fig_surtido,
+                            use_container_width=True
+                        )
+
+                        # ======================================
+                        # TABLA DE PARTICIPACIÓN
+                        # ======================================
+
+                        total_skus_snapshot = (
+                            datos_snapshot["total_skus"].sum()
+                        )
+
+                        datos_snapshot["participacion"] = (
+                            datos_snapshot["total_skus"]
+                            / total_skus_snapshot
+                            * 100
+                        )
+
+                        st.dataframe(
+                            datos_snapshot[
+                                [
+                                    "tipo_surtido",
+                                    "total_skus",
+                                    "participacion"
+                                ]
+                            ],
+                            use_container_width=True,
+                            hide_index=True,
+                            column_config={
+                                "tipo_surtido": st.column_config.TextColumn(
+                                    "Tipo de surtido"
+                                ),
+                                "total_skus": st.column_config.NumberColumn(
+                                    "SKU",
+                                    format="%,d"
+                                ),
+                                "participacion": st.column_config.NumberColumn(
+                                    "Participación",
+                                    format="%.1f%%"
+                                )
+                            }
+                        )
+
+                    else:
+
+                        st.info(
+                            "No hay datos disponibles."
+                        )
+
+                else:
+
+                    st.info(
+                        f"No hay información disponible para {anio}."
+                    )
+
+# ==========================================
+# HOJA OPERATIVA - NPS
+# ==========================================
+
+with tab7:
+
+    st.markdown(
+        "<h2 style='text-align:center;'>NPS</h2>",
+        unsafe_allow_html=True
+    )
+
+    # ======================================
+    # OBTENER PARQUET LOCAL
+    # ======================================
+
+    ruta_nps = obtener_parquet_nps_local()
+
+    from pathlib import Path
+
+    version_nps = Path(ruta_nps).stat().st_mtime_ns
+
+    # ======================================
+    # OPCIONES DE FILTROS
+    # ======================================
+
+    df_opciones_nps = obtener_opciones_nps(
+        ruta_nps,
+        version_nps
+    )
+
+    # ======================================
+    # FILTROS NPS
+    # ======================================
+
+    st.markdown(
+        "<h3 style='text-align:center;'>Filtros NPS</h3>",
+        unsafe_allow_html=True
+    )
+
+    FILTROS_NPS = {
+        "Fecha": "fecha_respuesta",
+        "Familia": "categoria",
+        "Tienda": "tienda",
+        "Punto de contacto": "Punto_contacto"
+    }
+
+    selecciones_nps = {}
+
+    columnas_filtros_nps = st.columns(4)
+
+    for indice, (nombre, campo) in enumerate(
+        FILTROS_NPS.items()
+    ):
+
+        df_opciones_filtradas = df_opciones_nps.copy()
+
+        for campo_anterior, valores in selecciones_nps.items():
+
+            if valores:
+
+                df_opciones_filtradas = df_opciones_filtradas[
+                    df_opciones_filtradas[campo_anterior].isin(valores)
+                ]
+
+        opciones = sorted(
+            df_opciones_filtradas[campo]
+            .dropna()
+            .unique()
+            .tolist()
+        )
+
+        with columnas_filtros_nps[indice]:
+
+            st.markdown(
+                f"<div style='text-align:center; font-weight:600;'>"
+                f"{nombre}</div>",
+                unsafe_allow_html=True
+            )
+
+            seleccion = st.multiselect(
+                label=nombre,
+                options=opciones,
+                default=[],
+                key=f"filtro_nps_{campo}",
+                label_visibility="collapsed"
+            )
+
+        selecciones_nps[campo] = seleccion
+
+    # ======================================
+    # PREPARAR FILTROS
+    # ======================================
+
+    filtros_nps = tuple(
+        (
+            campo,
+            tuple(valores)
+        )
+        for campo, valores in selecciones_nps.items()
+    )
+
+    # ======================================
+    # CONSULTAR INDICADORES
+    # ======================================
+
+    resultados_nps = consultar_nps_duckdb(
+        ruta_nps,
+        version_nps,
+        filtros_nps
+    )
+
+    nps_tienda = resultados_nps["tienda"]
+    nps_familia = resultados_nps["familia"]
+    nps_contacto = resultados_nps["contacto"]
+    nps_sentiment = resultados_nps["sentiment"]
+
+    # ======================================
+    # FUNCIÓN DE GRÁFICAS DE BARRAS
+    # ======================================
+
+    def crear_grafica_nps(datos, campo, etiqueta):
+
+        figura = px.bar(
+            datos,
+            x="nps_promedio",
+            y=campo,
+            orientation="h",
+            text="nps_promedio",
+            labels={
+                campo: etiqueta,
+                "nps_promedio": "NPS promedio"
+            }
+        )
+
+        figura.update_traces(
+            marker_color="#0072CE",
+            texttemplate="%{text:,.1f}",
+            textposition="outside",
+            cliponaxis=False
+        )
+
+        figura.update_layout(
+            height=max(450, len(datos) * 38),
+            showlegend=False,
+            font=dict(
+                family="Poppins, sans-serif",
+                color="#355371",
+                size=12
+            ),
+            yaxis=dict(
+                categoryorder="array",
+                categoryarray=datos[campo].tolist(),
+                title=None,
+                automargin=True
+            ),
+            xaxis=dict(
+                title="NPS promedio",
+                zeroline=True
+            ),
+            margin=dict(
+                l=180,
+                r=100,
+                t=30,
+                b=50
+            )
+        )
+
+        return figura
+
+    # ======================================
+    # PRIMERA FILA
+    # ======================================
+
+    col_nps_tienda, col_nps_familia = st.columns(2)
+
+    with col_nps_tienda:
+
+        st.markdown(
+            "<h3 style='text-align:center;'>NPS promedio por tienda</h3>",
+            unsafe_allow_html=True
+        )
+
+        if not nps_tienda.empty:
+
+            st.plotly_chart(
+                crear_grafica_nps(
+                    nps_tienda,
+                    "tienda",
+                    "Tienda"
+                ),
+                use_container_width=True
+            )
+
+        else:
+
+            st.info("No hay información disponible.")
+
+    with col_nps_familia:
+
+        st.markdown(
+            "<h3 style='text-align:center;'>NPS promedio por familia</h3>",
+            unsafe_allow_html=True
+        )
+
+        if not nps_familia.empty:
+
+            st.plotly_chart(
+                crear_grafica_nps(
+                    nps_familia,
+                    "categoria",
+                    "Familia"
+                ),
+                use_container_width=True
+            )
+
+        else:
+
+            st.info("No hay información disponible.")
+
+    # ======================================
+    # SEGUNDA FILA
+    # ======================================
+
+    col_nps_contacto, col_nps_sentiment = st.columns(2)
+
+    with col_nps_contacto:
+
+        st.markdown(
+            "<h3 style='text-align:center;'>NPS promedio por punto de contacto</h3>",
+            unsafe_allow_html=True
+        )
+
+        if not nps_contacto.empty:
+
+            st.plotly_chart(
+                crear_grafica_nps(
+                    nps_contacto,
+                    "Punto_contacto",
+                    "Punto de contacto"
+                ),
+            use_container_width=True
+            )
+
+        else:
+
+            st.info("No hay información disponible.")
+
+    # ======================================
+    # DISTRIBUCIÓN DE SENTIMIENTO
+    # ======================================
+
+    with col_nps_sentiment:
+
+        st.markdown(
+            "<h3 style='text-align:center;'>Distribución de sentimiento</h3>",
+            unsafe_allow_html=True
+        )
+
+        if (
+            not nps_sentiment.empty
+            and nps_sentiment["encuestas"].sum() > 0
+        ):
+
+            fig_sentiment = px.pie(
+                nps_sentiment,
+                names="sentiment",
+                values="encuestas",
+                hole=0.55,
+                color_discrete_sequence=[
+                    "#0072CE",
+                    "#355371",
+                    "#B8C4CC",
+                    "#8FA9BF",
+                    "#D9E2EA"
+                ]
+            )
+
+            fig_sentiment.update_traces(
+                textinfo="percent+label",
+                textposition="inside",
+                hovertemplate=(
+                    "<b>%{label}</b><br>"
+                    "Encuestas: %{value:,.0f}<br>"
+                    "Participación: %{percent}"
+                    "<extra></extra>"
+                )
+            )
+
+            fig_sentiment.update_layout(
+                height=500,
+                font=dict(
+                    family="Poppins, sans-serif",
+                    color="#355371",
+                    size=12
+                ),
+                showlegend=True,
+                legend=dict(
+                    orientation="h",
+                    y=-0.1,
+                    x=0.5,
+                    xanchor="center"
+                ),
+                margin=dict(
+                    l=20,
+                    r=20,
+                    t=30,
+                    b=60
+                )
+            )
+
+            st.plotly_chart(
+                fig_sentiment,
+                use_container_width=True
+            )
+
+        else:
+
+            st.info("No hay información disponible.")
+
+    # ======================================
+    # EVOLUCIÓN MENSUAL DE NPS
+    # ======================================
+
+    st.markdown(
+        "<h3 style='text-align:center;'>Evolución mensual de NPS</h3>",
+        unsafe_allow_html=True
+    )
+
+    # ======================================
+    # CONSULTAR EVOLUCIÓN MENSUAL
+    # ======================================
+
+    evolucion_nps = consultar_evolucion_nps_duckdb(
+        ruta_nps,
+        version_nps,
+        filtros_nps
+    )
+
+    # ======================================
+    # GRÁFICA DE BARRAS MENSUALES
+    # ======================================
+
+    if not evolucion_nps.empty:
+
+        evolucion_nps["periodo"] = (
+            evolucion_nps["periodo"].astype(str)
+        )
+
+        fig_evolucion_nps = px.bar(
+            evolucion_nps,
+            x="periodo",
+            y="nps_promedio",
+            text="nps_promedio",
+            custom_data=["encuestas"],
+            labels={
+                "periodo": "Mes",
+                "nps_promedio": "NPS promedio"
+            }
+        )
+
+        fig_evolucion_nps.update_traces(
+            marker_color="#0072CE",
+            texttemplate="%{text:.1f}",
+            textposition="outside",
+            cliponaxis=False,
+            hovertemplate=(
+                "<b>Periodo: %{x}</b><br>"
+                "NPS promedio: %{y:.2f}<br>"
+                "Encuestas: %{customdata[0]:,.0f}"
+                "<extra></extra>"
+            )
+        )
+
+        fig_evolucion_nps.update_layout(
+            height=450,
+            showlegend=False,
+            font=dict(
+                family="Poppins, sans-serif",
+                color="#355371",
+                size=12
+            ),
+            xaxis=dict(
+                title="Mes",
+                type="category",
+                tickangle=-45
+            ),
+            yaxis=dict(
+                title="NPS promedio",
+                tickformat=".1f",
+                gridcolor="#E5E7EB"
+            ),
+            margin=dict(
+                l=70,
+                r=40,
+                t=50,
+                b=80
+            ),
+            bargap=0.25
+        )
+
+        st.plotly_chart(
+            fig_evolucion_nps,
+            use_container_width=True
+        )
+
+    else:
+
+        st.info(
+            "No hay información disponible "
+            "para mostrar la evolución mensual de NPS."
+        )

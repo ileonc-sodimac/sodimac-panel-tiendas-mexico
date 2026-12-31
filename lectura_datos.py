@@ -491,3 +491,229 @@ def obtener_parquets_periodos(periodos):
         rutas.append(ruta)
 
     return rutas
+
+# ==========================================
+# CARGA DE DATOS DE DEVOLUCIONES
+# ==========================================
+
+def cargar_devoluciones():
+
+    return leer_parquet(
+        "devoluciones/devoluciones.parquet"
+    )
+
+# ==========================================
+# CARGA DE DATOS DE INVENTARIO
+# ==========================================
+
+def cargar_inventario():
+
+    return leer_parquet(
+        "inventario/inventario.parquet"
+    )
+
+# ==========================================
+# CARGA DE DATOS DE TRÁFICO EN TIENDAS
+# ==========================================
+
+def cargar_trafico():
+
+    return leer_parquet(
+        "trafico/trafico.parquet"
+    )
+
+
+# ==========================================
+# CARGA DE DATOS DE SURTIDO
+# ==========================================
+
+def cargar_surtido():
+
+    return leer_parquet(
+        "surtido/surtido.parquet"
+    )
+
+# ==========================================
+# CACHÉ LOCAL DE NPS PARA DUCKDB
+# ==========================================
+
+def obtener_parquet_nps_local():
+
+    ruta_gcs = "nps/nps.parquet"
+
+    ruta_local = CARPETA_CACHE / "nps.parquet"
+
+    ruta_version = CARPETA_CACHE / "nps.version"
+
+    ruta_verificacion = CARPETA_CACHE / "nps.verificado"
+
+    ahora = time.time()
+
+    # ======================================
+    # UTILIZAR CACHÉ SI SIGUE VIGENTE
+    # ======================================
+
+    if ruta_local.exists() and ruta_verificacion.exists():
+
+        ultima_verificacion = float(
+            ruta_verificacion.read_text()
+        )
+
+        if ahora - ultima_verificacion < INTERVALO_VERIFICACION:
+            return str(ruta_local)
+
+    # ======================================
+    # VERIFICAR VERSIÓN EN STORAGE
+    # ======================================
+
+    client = obtener_cliente_storage()
+
+    bucket = client.bucket(BUCKET)
+
+    blob = bucket.blob(ruta_gcs)
+
+    blob.reload()
+
+    generacion_gcs = str(blob.generation)
+
+    version_local = (
+        ruta_version.read_text().strip()
+        if ruta_version.exists()
+        else None
+    )
+
+    # ======================================
+    # DESCARGAR SI CAMBIÓ
+    # ======================================
+
+    if (
+        not ruta_local.exists()
+        or version_local != generacion_gcs
+    ):
+
+        print("Descargando archivo NPS actualizado...")
+
+        blob.download_to_filename(
+            str(ruta_local)
+        )
+
+        ruta_version.write_text(
+            generacion_gcs
+        )
+
+    # ======================================
+    # REGISTRAR ÚLTIMA VERIFICACIÓN
+    # ======================================
+
+    ruta_verificacion.write_text(
+        str(ahora)
+    )
+
+    return str(ruta_local)
+
+# ==========================================
+# NPS - PARQUET AGREGADO CON CACHÉ LOCAL
+# ==========================================
+
+def obtener_parquet_nps_indicadores_local():
+
+    ruta_gcs = "nps/nps_indicadores.parquet"
+
+    ruta_local = CARPETA_CACHE / "nps_indicadores.parquet"
+
+    ruta_version = CARPETA_CACHE / "nps_indicadores.version"
+
+    ruta_verificacion = (
+        CARPETA_CACHE / "nps_indicadores.verificado"
+    )
+
+    ahora = time.time()
+
+    # ======================================
+    # REUTILIZAR CACHÉ VIGENTE
+    # ======================================
+
+    if ruta_local.exists() and ruta_verificacion.exists():
+
+        ultima_verificacion = float(
+            ruta_verificacion.read_text()
+        )
+
+        if ahora - ultima_verificacion < INTERVALO_VERIFICACION:
+            return str(ruta_local)
+
+    # ======================================
+    # VERIFICAR VERSIÓN EN GCS
+    # ======================================
+
+    client = obtener_cliente_storage()
+
+    bucket = client.bucket(BUCKET)
+
+    blob = bucket.blob(ruta_gcs)
+
+    blob.reload()
+
+    generacion_gcs = str(blob.generation)
+
+    version_local = (
+        ruta_version.read_text().strip()
+        if ruta_version.exists()
+        else None
+    )
+
+    # ======================================
+    # DESCARGAR SI CAMBIÓ
+    # ======================================
+
+    if (
+        not ruta_local.exists()
+        or version_local != generacion_gcs
+    ):
+
+        print("Descargando indicadores NPS...")
+
+        blob.download_to_filename(str(ruta_local))
+
+        ruta_version.write_text(generacion_gcs)
+
+    ruta_verificacion.write_text(str(ahora))
+
+    return str(ruta_local)
+
+
+# ==========================================
+# CONSULTAS NPS AGREGADAS CON DUCKDB
+# ==========================================
+
+def consultar_nps_indicadores(
+    consulta_sql,
+    parametros=None
+):
+
+    ruta_local = obtener_parquet_nps_indicadores_local()
+
+    conexion = duckdb.connect()
+
+    try:
+
+        query = consulta_sql.replace(
+            "{ruta_parquet}",
+            "read_parquet(?)"
+        )
+
+        parametros_finales = [ruta_local]
+
+        if parametros:
+            parametros_finales.extend(parametros)
+
+        resultado = conexion.execute(
+            query,
+            parametros_finales
+        ).df()
+
+        return resultado
+
+    finally:
+
+        conexion.close()
