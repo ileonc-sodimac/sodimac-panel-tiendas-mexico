@@ -80,6 +80,23 @@ def consultar_indicadores_comerciales_duckdb(
     )
 
 # ==========================================
+# CONSULTA MENSUAL DE INDICADORES COMERCIALES
+# ==========================================
+def consultar_indicadores_comerciales_mensuales(
+    periodos,
+    consulta_sql,
+    parametros=None
+):
+    from lectura_datos import consultar_parquets_comerciales_mensuales
+
+    return consultar_parquets_comerciales_mensuales(
+        fuente="indicadores",
+        periodos=periodos,
+        consulta_sql=consulta_sql,
+        parametros=parametros
+    )
+
+# ==========================================
 # OPCIONES DE FILTROS COMERCIALES CON DUCKDB
 # ==========================================
 
@@ -101,6 +118,29 @@ def obtener_opciones_filtros_duckdb():
     """
 
     return consultar_indicadores_comerciales_duckdb(
+        consulta
+    )
+
+# ==========================================
+# OPCIONES DE FILTROS DESDE PARQUET MENSUALES
+# ==========================================
+@st.cache_data(ttl=3600)
+def obtener_opciones_filtros_mensuales(periodos):
+    consulta = """
+        SELECT DISTINCT
+            tran_period,
+            tienda_name,
+            depart_name,
+            fam_name,
+            subfam_name,
+            tran_channel,
+            consolidated_profile2,
+            prod_brand_type
+        FROM {ruta_parquet}
+    """
+
+    return consultar_indicadores_comerciales_mensuales(
+        periodos,
         consulta
     )
 

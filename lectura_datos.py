@@ -130,25 +130,234 @@ def cargar_promociones_marcas():
 # CACHÉ LOCAL DE ARCHIVOS COMERCIALES
 # ==========================================
 
-
 def obtener_parquet_comercial_local(nombre_archivo):
-
     ruta_gcs = f"comercial/{nombre_archivo}"
-
     ruta_local = CARPETA_CACHE / nombre_archivo
 
-    if ruta_local.exists():
-        return str(ruta_local)
+    ruta_version = CARPETA_CACHE / f"{nombre_archivo}.version"
+    ruta_verificacion = CARPETA_CACHE / f"{nombre_archivo}.verificado"
 
+    ahora = time.time()
+
+    # Utilizar caché si la verificación sigue vigente
+    if ruta_local.exists() and ruta_verificacion.exists():
+        ultima_verificacion = float(
+            ruta_verificacion.read_text()
+        )
+
+        if ahora - ultima_verificacion < INTERVALO_VERIFICACION:
+            return str(ruta_local)
+
+    # Consultar versión en Google Cloud Storage
     client = obtener_cliente_storage()
-
     bucket = client.bucket(BUCKET)
-
     blob = bucket.blob(ruta_gcs)
+    blob.reload()
 
-    blob.download_to_filename(str(ruta_local))
+    generacion_gcs = str(blob.generation)
+
+    version_local = (
+        ruta_version.read_text().strip()
+        if ruta_version.exists()
+        else None
+    )
+
+    # Descargar únicamente si cambió la versión
+    if not ruta_local.exists() or version_local != generacion_gcs:
+        print(f"Actualizando archivo comercial: {nombre_archivo}")
+
+        blob.download_to_filename(str(ruta_local))
+        ruta_version.write_text(generacion_gcs)
+
+    ruta_verificacion.write_text(str(ahora))
 
     return str(ruta_local)
+
+# ==========================================
+# OBTENER PERIODOS COMERCIALES DISPONIBLES
+# ==========================================
+def obtener_periodos_comerciales_disponibles():
+    client = obtener_cliente_storage()
+    bucket = client.bucket(BUCKET)
+
+    prefijo = "comercial/comercial_indicadores/tran_period="
+
+    periodos = set()
+
+    for blob in bucket.list_blobs(prefix=prefijo):
+        partes = blob.name.split("tran_period=")
+
+        if len(partes) > 1:
+            periodo_texto = partes[1].split("/")[0]
+
+            if periodo_texto.isdigit():
+                periodos.add(int(periodo_texto))
+
+    return sorted(periodos)
+
+# ==========================================
+# RUTAS DE PARQUET COMERCIALES MENSUALES
+# ==========================================
+FUENTES_MENSUALES = {
+    "indicadores": "comercial_indicadores",
+    "medios_pago": "comercial_medios_pago",
+    "promociones_marcas": "comercial_promociones_marcas",
+    "identificacion_compras": "comercial_identificacion_compras"
+}
+
+
+def obtener_ruta_comercial_mensual(fuente, periodo):
+    if fuente not in FUENTES_MENSUALES:
+        raise ValueError(f"Fuente no reconocida: {fuente}")
+
+    nombre = FUENTES_MENSUALES[fuente]
+
+    ruta_gcs = (
+        f"comercial/{nombre}/"
+        f"tran_period={periodo}/{nombre}.parquet"
+    )
+
+    ruta_local = (
+        CARPETA_CACHE /
+        f"{nombre}_{periodo}.parquet"
+    )
+
+    return ruta_local, ruta_gcs
+
+# ==========================================
+# DESCARGAR PARQUET COMERCIAL MENSUAL
+# ==========================================
+def obtener_parquet_comercial_mensual(fuente, periodo):
+    ruta_local, ruta_gcs = obtener_ruta_comercial_mensual(
+        fuente,
+        periodo
+    )
+
+    ruta_version = Path(str(ruta_local) + ".version")
+    ruta_verificacion = Path(str(ruta_local) + ".verificado")
+
+    ahora = time.time()
+
+    # Utilizar caché vigente
+    if ruta_local.exists() and ruta_verificacion.exists():
+        ultima_verificacion = float(
+            ruta_verificacion.read_text()
+        )
+
+        if ahora - ultima_verificacion < INTERVALO_VERIFICACION:
+            return str(ruta_local)
+
+    client = obtener_cliente_storage()
+    bucket = client.bucket(BUCKET)
+    blob = bucket.blob(ruta_gcs)
+    blob.reload()
+
+    generacion_gcs = str(blob.generation)
+
+    version_local = (
+        ruta_version.read_text().strip()
+        if ruta_version.exists()
+        else None
+    )
+
+    # Descargar únicamente si cambió
+    if not ruta_local.exists() or version_local != generacion_gcs:
+        print(f"Descargando {fuente}, periodo {periodo}...")
+        blob.download_to_filename(str(ruta_local))
+        ruta_version.write_text(generacion_gcs)
+
+    ruta_verificacion.write_text(str(ahora))
+
+    return str(ruta_local)
+
+# ==========================================
+# OBTENER PARQUET DE VARIOS PERIODOS
+# ==========================================
+def obtener_parquets_comerciales_mensuales(fuente, periodos):
+    rutas = []
+
+    for periodo in periodos:
+        ruta = obtener_parquet_comercial_mensual(
+            fuente,
+            int(periodo)
+        )
+        rutas.append(ruta)
+
+    return rutas
+
+# ==========================================
+# CONSULTA LOCAL DE PARQUET MENSUALES
+# ==========================================
+def consultar_parquets_mensuales_locales(
+    rutas,
+    consulta_sql,
+    parametros=None
+):
+    if not rutas:
+        raise ValueError("No se proporcionaron archivos Parquet.")
+
+    conexion = duckdb.connect()
+
+    try:
+        query = consulta_sql.replace(
+            "{ruta_parquet}",
+            "read_parquet(?)"
+        )
+
+        parametros_finales = [rutas]
+
+        if parametros:
+            parametros_finales.extend(parametros)
+
+        return conexion.execute(
+            query,
+            parametros_finales
+        ).df()
+
+    finally:
+        conexion.close()
+
+# ==========================================
+# CONSULTAR PARQUET COMERCIALES MENSUALES
+# ==========================================
+def consultar_parquets_comerciales_mensuales(
+    fuente,
+    periodos,
+    consulta_sql,
+    parametros=None
+):
+    rutas = obtener_parquets_comerciales_mensuales(
+        fuente,
+        periodos
+    )
+
+    if not rutas:
+        raise ValueError(
+            "No se seleccionaron periodos para consultar."
+        )
+
+    conexion = duckdb.connect()
+
+    try:
+        query = consulta_sql.replace(
+            "{ruta_parquet}",
+            "read_parquet(?)"
+        )
+
+        parametros_finales = [rutas]
+
+        if parametros:
+            parametros_finales.extend(parametros)
+
+        resultado = conexion.execute(
+            query,
+            parametros_finales
+        ).df()
+
+        return resultado
+
+    finally:
+        conexion.close()
 
 # ==========================================
 # CONSULTAS COMERCIALES CON DUCKDB

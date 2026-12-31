@@ -16,6 +16,80 @@ BUCKET = "sod-mx-panel-tiendas-data"
 CARPETA_DATOS = Path(__file__).resolve().parent / "data"
 CARPETA_DATOS.mkdir(exist_ok=True)
 
+# ==========================================
+# CONFIGURACIÓN DE PARQUET MENSUALES
+# ==========================================
+
+FUENTES_COMERCIALES = {
+    "indicadores": "comercial_indicadores",
+    "medios_pago": "comercial_medios_pago",
+    "promociones_marcas": "comercial_promociones_marcas",
+    "identificacion_compras": "comercial_identificacion_compras"
+}
+
+
+def obtener_ruta_parquet_mensual(fuente, periodo):
+    if fuente not in FUENTES_COMERCIALES:
+        raise ValueError(f"Fuente no reconocida: {fuente}")
+
+    nombre = FUENTES_COMERCIALES[fuente]
+
+    ruta_gcs = (
+        f"comercial/{nombre}/"
+        f"tran_period={periodo}/{nombre}.parquet"
+    )
+
+    ruta_local = (
+        CARPETA_DATOS /
+        f"{nombre}_{periodo}.parquet"
+    )
+
+    return ruta_local, ruta_gcs
+
+# ==========================================
+# GENERAR ARCHIVOS PARQUET POR MES
+# ==========================================
+def guardar_parquets_mensuales(df, fuente, publicar=False):
+    if df.empty:
+        raise ValueError(
+            f"La fuente {fuente} no contiene registros."
+        )
+
+    archivos_generados = []
+
+    for periodo, df_periodo in df.groupby("tran_period"):
+        periodo = int(periodo)
+
+        anio = periodo // 100
+        mes = periodo % 100
+
+        if anio < 2000 or mes < 1 or mes > 12:
+            raise ValueError(
+                f"Periodo inválido en la fuente {fuente}: {periodo}"
+            )
+
+        ruta_local, ruta_gcs = obtener_ruta_parquet_mensual(
+            fuente,
+            periodo
+        )
+
+        df_periodo.to_parquet(
+            ruta_local,
+            index=False
+        )
+
+        if publicar:
+            subir_a_storage(
+                ruta_local=ruta_local,
+                ruta_gcs=ruta_gcs,
+                publicar=True
+            )
+
+        archivos_generados.append(
+            (str(ruta_local), ruta_gcs)
+        )
+
+    return archivos_generados
 
 # ==========================================
 # CONEXIÓN A BIGQUERY
@@ -25,10 +99,96 @@ def conectar_bigquery():
     return bigquery.Client(project=PROYECTO)
 
 # ==========================================
+# PERIODOS DISPONIBLES EN BIGQUERY
+# ==========================================
+def obtener_periodos_disponibles():
+    client = conectar_bigquery()
+
+    query = f"""
+    SELECT DISTINCT tran_period
+    FROM `{TABLA_TRANSACCIONAL}`
+    WHERE tran_period IS NOT NULL
+    ORDER BY tran_period
+    """
+
+    df = client.query(query).to_dataframe(
+        create_bqstorage_client=False
+    )
+
+    return [int(p) for p in df["tran_period"].tolist()]
+
+# ==========================================
+# RESTAURAR ARCHIVOS DESDE RESPALDOS
+# ==========================================
+def restaurar_parquet(ruta_respaldo, ruta_original):
+    client_storage = storage.Client(project=PROYECTO)
+    bucket = client_storage.bucket(BUCKET)
+
+    # Si el archivo era nuevo, eliminarlo durante la recuperación
+    if ruta_respaldo is None:
+        blob_nuevo = bucket.blob(ruta_original)
+
+        if blob_nuevo.exists():
+            blob_nuevo.delete()
+            print(f"Archivo nuevo eliminado: gs://{BUCKET}/{ruta_original}")
+
+        return
+
+    blob_respaldo = bucket.blob(ruta_respaldo)
+
+    if not blob_respaldo.exists():
+        raise FileNotFoundError(
+            f"No existe el respaldo: {ruta_respaldo}"
+        )
+
+    bucket.copy_blob(
+        blob_respaldo,
+        bucket,
+        new_name=ruta_original
+    )
+
+    print(f"Archivo restaurado: gs://{BUCKET}/{ruta_original}")
+
+# ==========================================
+# RESPALDO DE ARCHIVOS EN GOOGLE CLOUD STORAGE
+# ==========================================
+def respaldar_parquet(ruta_gcs):
+    client_storage = storage.Client(project=PROYECTO)
+    bucket = client_storage.bucket(BUCKET)
+
+    blob_origen = bucket.blob(ruta_gcs)
+
+    if not blob_origen.exists():
+        print(f"Archivo nuevo, no requiere respaldo: {ruta_gcs}")
+        return None
+
+    from datetime import datetime, timezone
+
+    marca_tiempo = datetime.now(timezone.utc).strftime(
+        "%Y%m%d_%H%M%S"
+    )
+
+    ruta_respaldo = f"respaldos/{marca_tiempo}/{ruta_gcs}"
+
+    bucket.copy_blob(
+        blob_origen,
+        bucket,
+        new_name=ruta_respaldo
+    )
+
+    print(f"Respaldo creado: gs://{BUCKET}/{ruta_respaldo}")
+
+    return ruta_respaldo
+
+# ==========================================
 # ALMACENAMIENTO EN GOOGLE CLOUD STORAGE
 # ==========================================
 
-def subir_a_storage(ruta_local, ruta_gcs):
+def subir_a_storage(ruta_local, ruta_gcs, publicar=True):
+    
+    if not publicar:
+        print(f"Archivo preparado sin publicar: {ruta_local}")
+        return
 
     client_storage = storage.Client(project=PROYECTO)
 
@@ -47,7 +207,7 @@ def subir_a_storage(ruta_local, ruta_gcs):
 # CONSULTAS DE HOJA COMERCIAL
 # ==========================================
 
-def generar_hoja_comercial():
+def generar_hoja_comercial(periodos=None, publicar=True):
     """
     Genera los indicadores comerciales agregados
     por periodo, tienda, departamento, familia,
@@ -57,6 +217,11 @@ def generar_hoja_comercial():
     print("Iniciando generación de Hoja Comercial...")
 
     client = conectar_bigquery()
+
+    filtro_periodos = ""
+    if periodos is not None:
+        periodos_sql = ", ".join(str(int(p)) for p in periodos)
+        filtro_periodos = f"WHERE tran_period IN ({periodos_sql})"
 
     query = f"""
     SELECT
@@ -84,6 +249,8 @@ def generar_hoja_comercial():
 
     FROM `{TABLA_TRANSACCIONAL}`
 
+    {filtro_periodos}
+
     GROUP BY
         tran_period,
         tienda_name,
@@ -103,27 +270,41 @@ def generar_hoja_comercial():
         create_bqstorage_client=False
     )
 
-    ruta = CARPETA_DATOS / "comercial_indicadores.parquet"
+    # Verificar que todos los periodos solicitados tengan datos
+    if periodos is not None:
+        periodos_encontrados = set(
+            df["tran_period"].dropna().astype(int).unique()
+        )
 
-    # Guardar temporalmente el resultado en Parquet
-    df.to_parquet(ruta, index=False)
+        periodos_faltantes = set(periodos) - periodos_encontrados
 
-    print(f"Archivo generado: {ruta}")
-    print(f"Registros descargados: {len(df):,}")
+        if periodos_faltantes:
+            raise ValueError(
+                f"Periodos sin datos: {sorted(periodos_faltantes)}. "
+                "No se actualizará el Parquet."
+            )
 
-    # Subir el archivo a Google Cloud Storage
-    subir_a_storage(
-        ruta_local=ruta,
-        ruta_gcs="comercial/comercial_indicadores.parquet"
+    # Validar que existan datos antes de guardar
+    if df.empty:
+        raise ValueError(
+            "La consulta no devolvió registros. No se actualizará el Parquet."
+        )
+
+    # Generar archivos Parquet separados por mes
+    archivos_generados = guardar_parquets_mensuales(
+        df=df,
+        fuente="indicadores",
+        publicar=publicar
     )
 
-    print("Hoja Comercial generada y almacenada correctamente.")
+    print(f"Archivos mensuales generados: {len(archivos_generados)}")
+    print(f"Registros procesados: {len(df):,}")
 
 # ==========================================
 # IDENTIFICADORES POR PERIODO
 # ==========================================
 
-def generar_identificadores_periodo(periodo):
+def generar_identificadores_periodo(periodo, publicar=True):
 
     print(f"Generando identificadores del periodo {periodo}...")
 
@@ -161,6 +342,18 @@ def generar_identificadores_periodo(periodo):
         job_config=job_config
     ).to_dataframe(create_bqstorage_client=False)
 
+    # Validar que BigQuery devolvió datos del periodo solicitado
+    if df.empty:
+        raise ValueError(
+            f"Identificadores: el periodo {periodo} no tiene registros. "
+            "No se actualizará el Parquet."
+        )
+
+    if not df["tran_period"].eq(periodo).all():
+        raise ValueError(
+            f"Identificadores: se encontraron registros fuera del periodo {periodo}."
+        )
+
     ruta = CARPETA_DATOS / f"identificadores_{periodo}.parquet"
 
     df.to_parquet(ruta, index=False)
@@ -173,7 +366,8 @@ def generar_identificadores_periodo(periodo):
         ruta_gcs=(
             f"comercial/identificadores/"
             f"tran_period={periodo}/identificadores.parquet"
-        )
+        ),
+        publicar=publicar
     )
 
     print(f"Periodo {periodo} generado correctamente.")
@@ -183,11 +377,16 @@ def generar_identificadores_periodo(periodo):
 # MEDIOS DE PAGO
 # ==========================================
 
-def generar_medios_pago():
-
+def generar_medios_pago(periodos=None, publicar=True):
+    
     print("Generando datos de medios de pago...")
 
     client = conectar_bigquery()
+
+    filtro_periodos = ""
+    if periodos is not None:
+        periodos_sql = ", ".join(str(int(p)) for p in periodos)
+        filtro_periodos = f"WHERE tran_period IN ({periodos_sql})"
 
     # Construir dinámicamente los 15 grupos
     grupos = []
@@ -226,6 +425,8 @@ def generar_medios_pago():
         UNNEST([
             {grupos_sql}
         ]) AS tarjeta
+
+        {filtro_periodos}
     )
 
     SELECT
@@ -273,25 +474,39 @@ def generar_medios_pago():
         create_bqstorage_client=False
     )
 
+    # Validar los periodos solicitados antes de actualizar
+    if periodos is not None:
+        periodos_encontrados = set(
+            df["tran_period"].dropna().astype(int).unique()
+        )
+
+        periodos_faltantes = set(periodos) - periodos_encontrados
+
+        if periodos_faltantes:
+            raise ValueError(
+                f"Medios de pago: periodos sin datos: "
+                f"{sorted(periodos_faltantes)}. "
+                "No se actualizará el Parquet."
+            )
+
     ruta = CARPETA_DATOS / "comercial_medios_pago.parquet"
 
-    df.to_parquet(ruta, index=False)
-
-    print(f"Registros generados: {len(df):,}")
-
-    subir_a_storage(
-        ruta_local=ruta,
-        ruta_gcs="comercial/comercial_medios_pago.parquet"
+    # Generar Parquet independientes por mes
+    archivos_generados = guardar_parquets_mensuales(
+        df=df,
+        fuente="medios_pago",
+        publicar=publicar
     )
 
-    print("Medios de pago generados correctamente.")
+    print(f"Archivos mensuales generados: {len(archivos_generados)}")
+    print(f"Registros procesados: {len(df):,}")
 
 # ==========================================
 # PROMOCIONES, DESCUENTOS Y MARCAS
 # ==========================================
 
 
-def generar_promociones_marcas():
+def generar_promociones_marcas(periodos=None, publicar=True):
     """
     Origen:
         sod-mx-bi-sandbox.panel_tiendas.transaccional
@@ -311,6 +526,11 @@ def generar_promociones_marcas():
     print("Generando datos de promociones, descuentos y marcas...")
 
     client = conectar_bigquery()
+
+    filtro_periodos = ""
+    if periodos is not None:
+        periodos_sql = ", ".join(str(int(p)) for p in periodos)
+        filtro_periodos = f"WHERE tran_period IN ({periodos_sql})"
 
     query = f"""
     SELECT
@@ -342,6 +562,8 @@ def generar_promociones_marcas():
 
     FROM `{TABLA_TRANSACCIONAL}`
 
+    {filtro_periodos}
+
     GROUP BY
         tran_period,
         tienda_name,
@@ -360,29 +582,45 @@ def generar_promociones_marcas():
         create_bqstorage_client=False
     )
 
-    ruta = CARPETA_DATOS / "comercial_promociones_marcas.parquet"
+    # Validar los periodos solicitados antes de actualizar
+    if periodos is not None:
+        periodos_encontrados = set(
+            df["tran_period"].dropna().astype(int).unique()
+        )
 
-    df.to_parquet(ruta, index=False)
+        periodos_faltantes = set(periodos) - periodos_encontrados
 
-    print(f"Registros generados: {len(df):,}")
-    print(f"Archivo local: {ruta}")
+        if periodos_faltantes:
+            raise ValueError(
+                f"Promociones y marcas: periodos sin datos: "
+                f"{sorted(periodos_faltantes)}. "
+                "No se actualizará el Parquet."
+            )
 
-    subir_a_storage(
-        ruta_local=ruta,
-        ruta_gcs="comercial/comercial_promociones_marcas.parquet"
+    # Generar Parquet independientes por mes
+    archivos_generados = guardar_parquets_mensuales(
+        df=df,
+        fuente="promociones_marcas",
+        publicar=publicar
     )
 
-    print("Promociones, descuentos y marcas generados correctamente.")
+    print(f"Archivos mensuales generados: {len(archivos_generados)}")
+    print(f"Registros procesados: {len(df):,}")
 
 # ==========================================
 # IDENTIFICACIÓN DE CLIENTES Y NÚMERO DE COMPRA
 # ==========================================
 
-def generar_identificacion_y_compras():
-
+def generar_identificacion_y_compras(periodos=None, publicar=True):
+    
     print("Generando identificación de clientes y número de compra...")
 
     client = conectar_bigquery()
+
+    filtro_periodos = ""
+    if periodos is not None:
+        periodos_sql = ", ".join(str(int(p)) for p in periodos)
+        filtro_periodos = f"AND tran_period IN ({periodos_sql})"
 
     query = f"""
     SELECT
@@ -417,6 +655,8 @@ def generar_identificacion_y_compras():
 
     WHERE NULLIF(TRIM(tran_id), '') IS NOT NULL
 
+    {filtro_periodos}
+
     GROUP BY
         tran_period,
         tienda_name,
@@ -436,18 +676,30 @@ def generar_identificacion_y_compras():
         create_bqstorage_client=False
     )
 
-    ruta = CARPETA_DATOS / "comercial_identificacion_compras.parquet"
+    # Validar los periodos solicitados antes de actualizar
+    if periodos is not None:
+        periodos_encontrados = set(
+            df["tran_period"].dropna().astype(int).unique()
+        )
 
-    df.to_parquet(ruta, index=False)
+        periodos_faltantes = set(periodos) - periodos_encontrados
 
-    print(f"Registros generados: {len(df):,}")
+        if periodos_faltantes:
+            raise ValueError(
+                f"Identificación y compras: periodos sin datos: "
+                f"{sorted(periodos_faltantes)}. "
+                "No se actualizará el Parquet."
+            )
 
-    subir_a_storage(
-        ruta_local=ruta,
-        ruta_gcs="comercial/comercial_identificacion_compras.parquet"
+    # Generar Parquet independientes por mes
+    archivos_generados = guardar_parquets_mensuales(
+        df=df,
+        fuente="identificacion_compras",
+        publicar=publicar
     )
 
-    print("Archivo generado correctamente.")
+    print(f"Archivos mensuales generados: {len(archivos_generados)}")
+    print(f"Registros procesados: {len(df):,}")
 
 # ==========================================
 # EJECUCIÓN MANUAL POR FUENTE
